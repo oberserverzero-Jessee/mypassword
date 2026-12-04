@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Mypassword</title>
+    <link rel="stylesheet" href="./style.css">
+    <script src="./brand-data.js" defer></script>
+    <script src="./data.js" defer></script>
+    <script src="./app.js" defer></script>
+</head>
+<body>
+    <main class="shell">
+        <header class="topbar">
+            <div>
+                <p class="eyebrow">LOCAL VAULT</p>
+                <h1>Mypassword<span>.</span></h1>
+                <p class="subtitle">每个 Markdown 文件是一张卡片。选择 V: 内的密码库根目录。</p>
+            </div>
+            <div class="actions">
+                <button id="open" type="button" class="primary">打开密码库</button>
+                <button id="exit" type="button" class="quiet">退出</button>
+            </div>
+        </header>
+        <div class="toolbar">
+            <input id="search" type="search" placeholder="搜索标题、分类、字段或备注" aria-label="搜索记录" disabled>
+            <select id="category" aria-label="按分类筛选" disabled><option value="">全部分类</option></select>
+            <button id="import" type="button" disabled>导入 CSV</button>
+            <button id="export" type="button" disabled>导出 CSV 到加密卷</button>
+        </div>
+        <p id="status" role="status" aria-live="polite">尚未选择密码库目录。</p>
+        <section id="cards" class="cards" aria-label="条目卡片"></section>
+        <div id="empty" class="empty">点击“打开密码库”，选择 V: 内包含分类目录的根文件夹。</div>
+        <button id="add-record" class="add-record" type="button" aria-label="新建记录" title="新建空白记录" disabled>＋</button>
+    </main>
+    <dialog id="details"><form id="details-form"><h2 id="detail-heading">编辑卡片</h2><label>名称<input id="detail-title" required></label><label>分类目录<select id="detail-category"></select></label><label id="detail-new-category-wrap" hidden>新类别<input id="detail-new-category"></label><label>本地图标（品牌 slug 或 custom/文件名.svg；留空自动匹配）<input id="detail-icon" autocomplete="off"></label><label>备注及正文 Markdown<textarea id="detail-body" rows="12"></textarea></label><p id="detail-error" class="dialog-error" role="alert" hidden></p><div class="form-actions"><button id="detail-delete" type="button" class="danger">删除卡片</button><button id="detail-cancel" type="button">取消</button><button id="detail-save" type="submit" class="primary">保存</button></div></form></dialog>
+    <dialog id="field-dialog"><form id="field-form"><h2>编辑字段</h2><label>Key 预设<select id="field-key-preset"><option value="custom">自定义</option><option value="url">url</option><option value="username">username</option><option value="password">password</option><option value="email">email</option><option value="phone">phone</option><option value="recovery_code">recovery_code</option></select></label><label id="field-key-custom-wrap">自定义 Key<input id="field-key" placeholder="未设置 key"></label><label>名称<input id="field-label" required></label><label>内容<textarea id="field-value" rows="5" placeholder="未设置值"></textarea></label><label class="check-label"><input id="field-secret" type="checkbox">默认隐藏</label><p id="field-error" class="dialog-error" role="alert" hidden></p><div class="form-actions"><button id="field-delete" type="button" class="danger">删除字段</button><button id="field-cancel" type="button">取消</button><button id="field-save" type="submit" class="primary">保存字段</button></div></form></dialog>
+</body>
+</html>
