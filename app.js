@@ -3,7 +3,6 @@ let records = [];
 let busy = false;
 let editing = false;
 let layoutOrder = [];
-let layoutHandle = null;
 let layoutSource = null;
 let layoutWarning = "";
 const expandedCards = new Set();
@@ -137,42 +136,29 @@ function sortRecords() {
 
 async function loadLayout() {
     layoutOrder = [];
-    layoutHandle = null;
     layoutSource = null;
     layoutWarning = "";
     try {
-        const handle = await root.getFileHandle("layout.json");
-        const source = await (await handle.getFile()).text();
+        const source = await root.readLayout();
+        if (source === null) return;
         const parsed = JSON.parse(source);
         if (parsed.schema_version !== 1 || !Array.isArray(parsed.order) ||
             parsed.order.some(id => typeof id !== "string") || new Set(parsed.order).size !== parsed.order.length) {
             throw new Error("layout.json 格式无效");
         }
         layoutOrder = parsed.order;
-        layoutHandle = handle;
         layoutSource = source;
     } catch (error) {
-        if (error.name !== "NotFoundError") layoutWarning = `${error.message}；排序写入已停用。`;
+        layoutWarning = `${error.message}；排序写入已停用。`;
     }
 }
 
 async function saveLayout(order) {
     if (!root || layoutWarning) throw new Error(layoutWarning || "密码库未打开");
     if (order.length !== records.length || new Set(order).size !== order.length) throw new Error("排序列表与当前记录不一致");
-    if (layoutHandle) {
-        const current = await (await layoutHandle.getFile()).text();
-        if (current !== layoutSource) throw new Error("layout.json 已在其他程序中修改，请重新打开密码库");
-    } else {
-        try { await root.getFileHandle("layout.json"); throw new Error("layout.json 刚被其他程序创建，请重新打开密码库"); }
-        catch (error) { if (error.name !== "NotFoundError") throw error; }
-    }
-    const handle = layoutHandle || await root.getFileHandle("layout.json", { create: true });
     const source = JSON.stringify({ schema_version: 1, order }, null, 2) + "\n";
-    const writable = await handle.createWritable();
-    try { await writable.write(source); await writable.close(); }
-    catch (error) { await writable.abort().catch(() => {}); throw error; }
+    await root.writeLayout(layoutSource, source);
     layoutOrder = order;
-    layoutHandle = handle;
     layoutSource = source;
     sortRecords();
     render();
@@ -286,32 +272,16 @@ function updateCategories() {
     if (categories.includes(chosen)) $("category").value = chosen;
 }
 
-async function scan(directory, path = [], found = [], warnings = []) {
-    for await (const [name, handle] of directory.entries()) {
-        if (handle.kind === "directory") {
-            if (["Attachments", "Exports"].includes(name) || name.startsWith(".")) continue;
-            categoryFolders.add([...path, name].join("/"));
-            await scan(handle, [...path, name], found, warnings);
-        } else if (/\.md$/i.test(name)) {
-            try {
-                const file = await handle.getFile();
-                if (file.size > 2_000_000) throw new Error("文件超过 2 MB");
-                const source = await file.text();
-                const filePath = [...path, name];
-                const parsed = VaultData.parse(source, filePath);
-                found.push({ handle, source, parsed, path: filePath });
-            } catch (error) {
-                warnings.push(`${[...path, name].join("/")}: ${error.message}`);
-            }
-        }
-    }
-    return { found, warnings };
-}
-
 async function refresh() {
     if (!root) return;
     categoryFolders.clear();
-    const { found, warnings } = await scan(root);
+    const { entries, categories, warnings } = await root.scan();
+    for (const category of categories) categoryFolders.add(category);
+    const found = [];
+    for (const { path, source } of entries) {
+        try { found.push({ path, source, parsed: VaultData.parse(source, path) }); }
+        catch (error) { warnings.push(`${path.join("/")}: ${error.message}`); }
+    }
     const ids = new Set();
     records = found.filter(record => {
         const id = record.parsed.meta.id;
@@ -540,7 +510,7 @@ async function saveRecord(record, fields, changes = {}) {
     if (!root) throw new Error("密码库目录未打开。");
     busy = true;
     try {
-        const current = await (await record.handle.getFile()).text();
+        const current = await root.readRecord(record.path);
         if (current !== record.source) throw new Error("文件已被其他程序修改。请重新打开密码库后再编辑。");
         const next = VaultData.updateFields(record.parsed, fields, changes);
         const category = changes.category ?? categoryOf(record);
@@ -548,43 +518,13 @@ async function saveRecord(record, fields, changes = {}) {
         const moving = category !== categoryOf(record);
         const nextPath = moving ? [...category.split("/"), record.path.at(-1)] : record.path;
         VaultData.parse(next, nextPath);
-        let destination = root;
-        let destinationCreated = false;
-        if (moving) {
-            for (const part of category.split("/")) destination = await destination.getDirectoryHandle(part, { create: true });
-            try { await destination.getFileHandle(record.path.at(-1)); throw new Error("目标分类中已有同名 Markdown 文件。"); }
-            catch (error) { if (error.name !== "NotFoundError") throw error; }
-        }
-        const handle = moving ? await destination.getFileHandle(record.path.at(-1), { create: true }) : record.handle;
-        if (moving) destinationCreated = true;
-        try {
-            const writable = await handle.createWritable();
-            try { await writable.write(next); await writable.close(); }
-            catch (error) { await writable.abort().catch(() => {}); throw error; }
-            const verified = await (await handle.getFile()).text();
-            if (verified !== next) throw new Error("写入后校验失败；编辑内容仍保留在窗口中。");
-            if (moving) {
-                let oldParent = root;
-                for (const part of record.path.slice(0, -1)) oldParent = await oldParent.getDirectoryHandle(part);
-                const unchanged = await (await record.handle.getFile()).text();
-                if (unchanged !== record.source) throw new Error("移动分类时原文件被外部修改，操作已停止。");
-                await oldParent.removeEntry(record.path.at(-1));
-                destinationCreated = false;
-            }
-            record.handle = handle;
-            record.path = nextPath;
-            record.source = verified;
-            record.parsed = VaultData.parse(verified, nextPath);
-            categoryFolders.add(category);
-        } catch (error) {
-            if (destinationCreated) {
-                try {
-                    const text = await (await handle.getFile()).text();
-                    if (text === next || text === "") await destination.removeEntry(record.path.at(-1));
-                } catch { /* Keep an unexpected destination file for manual review. */ }
-            }
-            throw error;
-        }
+        const verified = moving
+            ? await root.moveRecord(record.path, nextPath, record.source, next)
+            : await root.writeRecord(record.path, record.source, next);
+        record.path = nextPath;
+        record.source = verified;
+        record.parsed = VaultData.parse(verified, nextPath);
+        categoryFolders.add(category);
         updateCategories();
         render();
         setStatus(`已保存 ${record.path.join("/")}。`);
@@ -593,25 +533,14 @@ async function saveRecord(record, fields, changes = {}) {
 
 async function backupRecord(record, reason) {
     if (!root) throw new Error("密码库目录未打开");
-    const current = await (await record.handle.getFile()).text();
-    if (current !== record.source) throw new Error("文件已被其他程序修改，请重新打开密码库。");
-    const trash = await root.getDirectoryHandle(".Trash", { create: true });
-    const name = `${reason}-${record.parsed.meta.id}-${Date.now()}-${crypto.randomUUID().slice(0, 8)}.md`;
-    const file = await trash.getFileHandle(name, { create: true });
-    const writable = await file.createWritable();
-    await writable.write(current);
-    await writable.close();
-    return name;
+    return root.backupRecord(record.path, record.source, reason, record.parsed.meta.id);
 }
 
 async function deleteRecord(record) {
     if (busy) throw new Error("另一项写入尚未完成，请稍后重试。");
     busy = true;
     try {
-        const backup = await backupRecord(record, "record");
-        let parent = root;
-        for (const part of record.path.slice(0, -1)) parent = await parent.getDirectoryHandle(part);
-        await parent.removeEntry(record.path.at(-1));
+        const backup = await root.deleteRecord(record.path, record.source, record.parsed.meta.id);
         records = records.filter(item => item !== record);
         updateCategories();
         render();
@@ -741,9 +670,11 @@ function editDetails(record) {
 
 $("open").addEventListener("click", async () => {
     if (busy || editing) return;
-    if (!window.showDirectoryPicker) { setStatus("请使用支持目录选择的 Chrome。"); return; }
+    busy = true;
     try {
-        const chosen = await window.showDirectoryPicker({ id: "mypassword-vault", mode: "readwrite" });
+        const chosen = await VaultStorage.open();
+        if (!chosen) return;
+        if (root) await root.close().catch(() => {});
         root = chosen;
         expandedCards.clear();
         $("search").value = "";
@@ -751,6 +682,7 @@ $("open").addEventListener("click", async () => {
         await loadLayout();
         await refresh();
     } catch (error) { if (error.name !== "AbortError") errorStatus(error); }
+    finally { busy = false; }
 });
 $("search").addEventListener("input", render);
 $("category").addEventListener("change", () => { if (!editing) render(); });
@@ -766,13 +698,8 @@ $("add-record").addEventListener("click", async () => {
             id: `f_${crypto.randomUUID().replace(/-/g, "")}`, key, label: KEY_PRESETS[key], value: "", secret: key === "password"
         }));
         const content = VaultData.create({ id, title: "新记录", category, fields, body: "\n## 备注\n\n## 附件\n" });
-        let directory = root;
-        for (const part of category.split("/")) directory = await directory.getDirectoryHandle(part, { create: true });
         const filename = `${id}.md`;
-        const file = await directory.getFileHandle(filename, { create: true });
-        const writable = await file.createWritable();
-        await writable.write(content);
-        await writable.close();
+        await root.createRecord([...category.split("/"), filename], content);
         await refresh();
         setStatus(`已创建 ${category}/${filename}。点击卡片标题编辑内容。`);
     } catch (error) { errorStatus(error); }
@@ -787,22 +714,19 @@ $("export").addEventListener("click", async () => {
     if (!root || busy || editing) return;
     busy = true;
     try {
-        const folder = await root.getDirectoryHandle("Exports", { create: true });
         const name = `records-${Date.now()}-${crypto.randomUUID().slice(0, 8)}.csv`;
-        const handle = await folder.getFileHandle(name, { create: true });
-        const writable = await handle.createWritable();
-        await writable.write(VaultData.exportCSV(records.map(item => ({ ...item.parsed, path: item.path }))));
-        await writable.close();
+        await root.writeExport(name, VaultData.exportCSV(records.map(item => ({ ...item.parsed, path: item.path }))));
         setStatus(`已导出到加密目录 Exports/${name}（包含明文敏感字段）。`);
     } catch (error) { errorStatus(error); }
     finally { busy = false; }
 });
 
 $("import").addEventListener("click", async () => {
-    if (!root || busy || editing || !window.showOpenFilePicker) return;
+    if (!root || busy || editing) return;
+    busy = true;
     try {
-        const [handle] = await window.showOpenFilePicker({ startIn: root, types: [{ description: "CSV", accept: { "text/csv": [".csv"] } }] });
-        const text = await (await handle.getFile()).text();
+        const text = await root.pickCsv();
+        if (text === null) return;
         const format = VaultData.csvFormat(text);
         const groups = new Map();
         let googleSkipped = 0;
@@ -838,7 +762,6 @@ $("import").addEventListener("click", async () => {
                 groups.set(id, { id, title, category: "imported-google", updated: "", body: `\n## 备注\n\n${row.note}\n`, fields });
             }
         }
-        busy = true;
         let imported = 0, skipped = googleSkipped;
         const known = new Set(records.map(item => item.parsed.meta.id));
         const prepared = [];
@@ -854,15 +777,12 @@ $("import").addEventListener("click", async () => {
             prepared.push({ group, content });
         }
         for (const { group, content } of prepared) {
-            let directory = root;
-            for (const part of group.category.split("/")) directory = await directory.getDirectoryHandle(part, { create: true });
             const filename = `${group.id}.md`;
-            try { await directory.getFileHandle(filename); skipped++; continue; }
-            catch (error) { if (error.name !== "NotFoundError") throw error; }
-            const file = await directory.getFileHandle(filename, { create: true });
-            const writable = await file.createWritable();
-            await writable.write(content);
-            await writable.close();
+            try { await root.createRecord([...group.category.split("/"), filename], content); }
+            catch (error) {
+                if (error.name === "AlreadyExistsError") { skipped++; continue; }
+                throw error;
+            }
             known.add(group.id);
             imported++;
         }
@@ -872,14 +792,15 @@ $("import").addEventListener("click", async () => {
     finally { busy = false; }
 });
 
-$("exit").addEventListener("click", () => {
+$("exit").addEventListener("click", async () => {
     if (busy) { setStatus("请等待当前操作完成。"); return; }
     if (editing && !confirm("当前编辑未保存，确定退出吗？")) return;
+    const previous = root;
     root = null;
+    if (previous) await previous.close().catch(errorStatus);
     records = [];
     expandedCards.clear();
     layoutOrder = [];
-    layoutHandle = null;
     layoutSource = null;
     layoutWarning = "";
     editing = false;
@@ -887,6 +808,6 @@ $("exit").addEventListener("click", () => {
     $("category").replaceChildren(new Option("全部分类", ""));
     setEnabled(false);
     render();
-    setStatus("页面已清空。双击 lock.cmd 关闭库窗口并卸载 V:。");
+    setStatus("页面已清空。请按现有流程关闭窗口并卸载加密卷。");
 });
 render();

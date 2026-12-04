@@ -2,6 +2,16 @@
 
 本地密码库界面。双击 `launch.cmd` 挂载 VeraCrypt 并打开 Chrome；双击 `lock.cmd` 关闭专用浏览器并卸载卷。网页打开后，手动选择挂载卷中的**密码库根目录**。Chrome 的目录权限需要用户点击授权，页面无法根据 `V:\...` 路径自行取得权限。
 
+## Tauri 桌面版存储
+
+桌面版与 Web 版共用卡片界面和 `data.js` 数据格式，通过不同 Storage Adapter 访问文件。桌面版不负责挂载或卸载 VeraCrypt。每次启动都必须再次点击“打开密码库”，在原生目录对话框中选择已挂载的 VeraCrypt 卷内的根目录；不会从保存的路径自动获得访问权。
+
+桌面版检查所选盘符是否指向 VeraCrypt 设备、目录是否仍存在，以及根目录中的 `.mypassword-root.json` 标识。旧密码库首次选择时会询问是否在该加密目录中创建标识；取消则不授权也不写入。标识只含格式版本和随机 ID，不含密码、记录正文或容器路径。每次文件操作前都会重新核对挂载设备和标识，若卷卸载或目录被替换则停止操作。
+
+桌面版文件读写仅限所选根目录内的 Markdown、`layout.json`、`.Trash` 与 `Exports`。写入先落到同目录临时文件，再替换或创建目标，随后重读验证。CSV 导入例外地允许从任意位置选择**一个** CSV：Rust 原生文件对话框一次性读取其内容，不向网页暴露任意路径读取接口；导入生成的 Markdown 仍只能写入已授权根目录。CSV 解析继续使用 `data.js`。
+
+纯 Web 版继续使用 Chrome 的目录和 CSV 文件选择器。桌面版首次构建可在项目根目录运行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/build-frontend.ps1`，再运行 `cargo tauri dev --target x86_64-pc-windows-msvc --no-watch`。隔离测试使用 `node tests/storage-model.test.js` 和在 `src-tauri` 下运行 `cargo test --target x86_64-pc-windows-msvc`；测试仅创建临时虚构记录。
+
 ## 目录与记录
 
 ```text

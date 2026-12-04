@@ -19,7 +19,7 @@ if (Test-Path -LiteralPath $distRoot) {
 }
 New-Item -ItemType Directory -Path $distRoot | Out-Null
 
-$frontendFiles = @('index.html', 'brand-data.js', 'data.js', 'app.js', 'style.css')
+$frontendFiles = @('index.html', 'brand-data.js', 'data.js', 'storage-web.js', 'storage-tauri.js', 'storage.js', 'app.js', 'style.css')
 foreach ($name in $frontendFiles) {
     $source = Join-Path $projectRoot $name
     if (-not (Test-Path -LiteralPath $source -PathType Leaf)) { throw "Missing frontend file: $name" }
