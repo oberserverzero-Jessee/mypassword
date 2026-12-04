@@ -1,0 +1,30 @@
+# Vault and runtime data must never enter source control.
+/Vault.hc
+/**/*.hc
+/VeraCrypt/
+/.mypassword-session.json
+/.mypassword-chrome/
+/.Trash/
+/Attachments/
+/Exports/
+/**/*.csv
+/**/*.log
+/logs/
+/data/
+/records/
+/layout.json
+/**/*.md
+!/README.md
+!/assets/simple-icons/LICENSE.md
+!/assets/simple-icons/DISCLAIMER.md
+!/assets/custom-icons/README.md
+/**/*.txt
+
+# Build outputs and local tooling.
+/dist/
+/target/
+/src-tauri/target/
+/node_modules/
+/.vs/
+/.vscode/
+/src-tauri/gen/
