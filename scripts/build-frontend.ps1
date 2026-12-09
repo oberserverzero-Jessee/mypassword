@@ -3,6 +3,8 @@ $ErrorActionPreference = 'Stop'
 $projectRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $distRoot = [System.IO.Path]::GetFullPath((Join-Path $projectRoot 'dist'))
 $expectedDist = [System.IO.Path]::GetFullPath("$projectRoot\dist")
+$frontendFiles = @('index.html', 'brand-data.js', 'data.js', 'storage-web.js', 'storage-tauri.js', 'storage.js', 'app.js', 'style.css')
+$iconDirectories = @('assets\ui', 'assets\simple-icons\icons')
 if ($distRoot -ne $expectedDist -or $distRoot -eq $projectRoot) {
     throw 'Unsafe dist path.'
 }
@@ -15,11 +17,24 @@ if (Test-Path -LiteralPath $distRoot) {
     if (Get-ChildItem -LiteralPath $distRoot -Recurse -Force -Attributes ReparsePoint) {
         throw 'Refusing to clean dist while it contains links.'
     }
+    $allowedDirectories = @('assets', 'assets\ui', 'assets\simple-icons', 'assets\simple-icons\icons')
+    foreach ($item in Get-ChildItem -LiteralPath $distRoot -Recurse -Force) {
+        $relative = $item.FullName.Substring($distRoot.Length).TrimStart('\')
+        if ($item.PSIsContainer) {
+            if ($relative -notin $allowedDirectories) { throw "Refusing to clean unexpected dist directory: $relative" }
+        } elseif ($relative -notin $frontendFiles) {
+            $iconSource = Join-Path $projectRoot $relative
+            $iconParent = [System.IO.Path]::GetDirectoryName($relative)
+            if ($iconParent -notin $iconDirectories -or $item.Extension -ne '.svg' -or
+                -not (Test-Path -LiteralPath $iconSource -PathType Leaf)) {
+                throw "Refusing to clean unexpected dist file: $relative"
+            }
+        }
+    }
     Remove-Item -LiteralPath $distRoot -Recurse -Force
 }
 New-Item -ItemType Directory -Path $distRoot | Out-Null
 
-$frontendFiles = @('index.html', 'brand-data.js', 'data.js', 'storage-web.js', 'storage-tauri.js', 'storage.js', 'app.js', 'style.css')
 foreach ($name in $frontendFiles) {
     $source = Join-Path $projectRoot $name
     if (-not (Test-Path -LiteralPath $source -PathType Leaf)) { throw "Missing frontend file: $name" }
@@ -30,7 +45,6 @@ foreach ($name in $frontendFiles) {
 
 # Only SVGs needed by the UI are packaged. User-provided custom icons and
 # Simple Icons metadata/docs stay outside the frontend artifact.
-$iconDirectories = @('assets\ui', 'assets\simple-icons\icons')
 foreach ($relative in $iconDirectories) {
     $sourceDir = Join-Path $projectRoot $relative
     if (-not (Test-Path -LiteralPath $sourceDir -PathType Container)) { throw "Missing asset directory: $relative" }

@@ -3,8 +3,8 @@ use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf, Prefix};
-use std::sync::Mutex;
-use tauri::State;
+use std::sync::{Mutex, atomic::{AtomicBool, Ordering}};
+use tauri::{Emitter, Manager, State};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 use uuid::Uuid;
 
@@ -17,33 +17,58 @@ const MAX_CSV: u64 = 20_000_000;
 pub struct AppError {
     name: &'static str,
     message: String,
+    code: &'static str,
+    stage: Option<&'static str>,
+    native_code: Option<i32>,
+    process_exit_code: Option<u32>,
+    retryable: bool,
+    cleanup_code: Option<&'static str>,
 }
 
 impl AppError {
+    fn new(name: &'static str, code: &'static str, message: &str, retryable: bool) -> Self {
+        Self { name, code, message: message.into(), stage: None, native_code: None, process_exit_code: None, retryable, cleanup_code: None }
+    }
+    fn staged(mut self, stage: &'static str, code: &'static str) -> Self {
+        self.stage = Some(stage);
+        self.code = code;
+        self
+    }
+    fn at_stage(mut self, stage: &'static str) -> Self { self.stage = Some(stage); self }
+    fn with_message(mut self, message: &str) -> Self { self.message = message.into(); self }
+    fn diagnostic(stage: &'static str, code: &'static str, message: &str, retryable: bool) -> Self {
+        Self::new("VaultError", code, message, retryable).staged(stage, code)
+    }
     fn invalid(message: &str) -> Self {
-        Self {
-            name: "InvalidPathError",
-            message: message.into(),
-        }
+        Self::new("InvalidPathError", "INVALID_PATH", message, false)
     }
     fn conflict(message: &str) -> Self {
-        Self {
-            name: "ConflictError",
-            message: message.into(),
-        }
+        Self::new("ConflictError", "CONFLICT", message, true)
     }
     fn exists(message: &str) -> Self {
-        Self {
-            name: "AlreadyExistsError",
-            message: message.into(),
-        }
+        Self::new("AlreadyExistsError", "ALREADY_EXISTS", message, false)
     }
     fn io(error: io::Error) -> Self {
-        Self {
-            name: "StorageError",
-            message: format!("文件操作失败（{:?}）。", error.kind()),
-        }
+        let (code, message) = match error.kind() {
+            io::ErrorKind::NotFound => ("FILE_NOT_FOUND", "找不到指定文件或目录。"),
+            io::ErrorKind::PermissionDenied => ("ACCESS_DENIED", "无权访问指定文件或目录。"),
+            _ => ("IO_FAILED", "文件操作失败。"),
+        };
+        let mut result = Self::new("StorageError", code, message, true);
+        result.native_code = error.raw_os_error();
+        result
     }
+    fn write_io(error: io::Error) -> Self {
+        Self::io(error).staged("FILE_WRITE", "WRITE_FAILED")
+    }
+    fn missing_at(self, stage: &'static str, code: &'static str, message: &str) -> Self {
+        if self.code == "FILE_NOT_FOUND" { self.staged(stage, code).with_message(message) }
+        else { self.at_stage(stage) }
+    }
+}
+
+fn emit_stage(app: &tauri::AppHandle, stage: &'static str) {
+    let _ = app.emit("mypassword-open-stage", stage);
 }
 
 type Result<T> = std::result::Result<T, AppError>;
@@ -52,12 +77,262 @@ type Result<T> = std::result::Result<T, AppError>;
 struct VaultSession {
     root: PathBuf,
     marker_id: String,
-    device: String,
+    letter: char,
+    mount_id: [u16; 32],
+    mount_instance: u32,
     token: String,
+    owned: Option<OwnedMount>,
 }
 
+#[derive(Clone)]
+struct OwnedMount { exe: PathBuf, letter: char, mount_id: [u16; 32], mount_instance: u32, container_id: (u32, u64) }
+
+enum PendingUnmount { Verified(OwnedMount) }
+
 #[derive(Default)]
-pub struct VaultState(Mutex<Option<VaultSession>>);
+pub struct VaultState(Mutex<Option<VaultSession>>, AtomicBool, Mutex<Option<PendingUnmount>>);
+
+pub fn session_active(state: &VaultState) -> bool {
+    state.1.load(Ordering::SeqCst)
+        || state.0.lock().map(|guard| guard.is_some()).unwrap_or(true)
+        || state.2.lock().map(|guard| guard.is_some()).unwrap_or(true)
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Settings {
+    schema_version: u8,
+    mode: String,
+    veracrypt_path: String,
+    container_path: String,
+    mount_letter: String,
+    vault_directory: String,
+}
+
+#[derive(Serialize)]
+pub struct OpenedVault { session: String, path: String }
+
+fn portable_settings_path(exe: &Path) -> Result<PathBuf> {
+    let exe = fs::canonicalize(exe).map_err(|_| AppError::invalid("无法定位程序所在目录。"))?;
+    let root = exe.parent().ok_or_else(|| AppError::invalid("程序所在目录无效。"))?;
+    Ok(root.join("config").join("config.json"))
+}
+
+fn settings_path() -> Result<PathBuf> {
+    let exe = std::env::current_exe().map_err(|_| AppError::invalid("无法定位程序所在目录。"))?;
+    let path = portable_settings_path(&exe)?;
+    if let Some(parent) = path.parent() { plain_exists(parent)?; }
+    Ok(path)
+}
+
+fn legacy_settings_path(app: &tauri::AppHandle) -> Result<PathBuf> {
+    Ok(app.path().app_config_dir().map_err(|_| AppError::invalid("无法定位旧配置目录。"))?.join("config.json"))
+}
+
+fn plain_exists(path: &Path) -> Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => { plain_metadata(path)?; Ok(true) }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(AppError::io(error)),
+    }
+}
+
+fn pending_settings() -> Settings {
+    Settings { schema_version: 1, mode: String::new(), veracrypt_path: String::new(),
+        container_path: String::new(), mount_letter: String::new(), vault_directory: String::new() }
+}
+
+fn parse_settings(source: &str, allow_pending: bool) -> Result<Settings> {
+    let value: Settings = serde_json::from_str(source)
+        .map_err(|_| AppError::invalid("应用配置格式无效；原文件已保留。"))?;
+    if allow_pending && value.schema_version == 1 && value.mode.is_empty()
+        && value.veracrypt_path.is_empty() && value.container_path.is_empty()
+        && value.mount_letter.is_empty() && value.vault_directory.is_empty() {
+        return Ok(value);
+    }
+    validate_settings(&value)?;
+    Ok(value)
+}
+
+fn validate_settings(value: &Settings) -> Result<()> {
+    if value.schema_version != 1 || !matches!(value.mode.as_str(), "manual" | "managed") {
+        return Err(AppError::invalid("工作模式配置无效。"));
+    }
+    if value.mode == "managed" {
+        parse_mount_letter(&value.mount_letter)?;
+        let exe = Path::new(&value.veracrypt_path);
+        let container = Path::new(&value.container_path);
+        if !exe.is_absolute() || !is_veracrypt_program(exe) {
+            return Err(AppError::invalid("请选择有效的 VeraCrypt 程序。"));
+        }
+        if !container.is_absolute() {
+            return Err(AppError::invalid("请选择已有的加密容器文件。"));
+        }
+        let relative = Path::new(&value.vault_directory);
+        if relative.is_absolute() || value.vault_directory.trim().is_empty()
+            || !relative.components().all(|part| matches!(part, Component::Normal(_))) {
+            return Err(AppError::invalid("卷内密码库目录必须是相对路径。"));
+        }
+    }
+    Ok(())
+}
+
+fn validate_managed_files(value: &Settings) -> Result<()> {
+    if value.mode == "managed" {
+        let exe = plain_metadata(Path::new(&value.veracrypt_path))
+            .map_err(|error| error.missing_at("VC_LAUNCH", "VERACRYPT_NOT_FOUND", "找不到 VeraCrypt 程序。"))?;
+        if !exe.is_file() { return Err(AppError::diagnostic("VC_LAUNCH", "VERACRYPT_NOT_FOUND", "找不到 VeraCrypt 程序。", true)); }
+        let container = plain_metadata(Path::new(&value.container_path))
+            .map_err(|error| error.missing_at("VC_LAUNCH", "CONTAINER_NOT_FOUND", "找不到加密容器。"))?;
+        if !container.is_file() { return Err(AppError::diagnostic("VC_LAUNCH", "CONTAINER_NOT_FOUND", "找不到加密容器。", true)); }
+    }
+    Ok(())
+}
+
+fn settings_mount_conflict(value: &Settings) -> Result<()> {
+    if value.mode != "managed" { return Ok(()); }
+    let target = parse_mount_letter(&value.mount_letter)?;
+    let expected = value.container_path.trim_start_matches(r"\\?\");
+    for letter in 'D'..='Z' {
+        let mounted = crate::mounts::mounted(letter).map_err(|error| AppError::io(error)
+            .staged("SETTINGS", "MOUNT_QUERY_FAILED"))?;
+        if let Some(mounted) = mounted {
+            let same = crate::mounts::container_path(&mounted.container)
+                .is_some_and(|path| path.to_string_lossy().trim_start_matches(r"\\?\")
+                    .eq_ignore_ascii_case(expected));
+            if same {
+                return Err(AppError::diagnostic("SETTINGS", "CONTAINER_ALREADY_MOUNTED",
+                    "该卷已挂载，请先卸载后重试，或切换为 Manual 模式。", true));
+            }
+            if letter == target {
+                return Err(AppError::diagnostic("SETTINGS", "DRIVE_OCCUPIED",
+                    "目标盘符已被其他卷占用；请改用空闲盘符。", true));
+            }
+        }
+    }
+    let drive = PathBuf::from(format!("{target}:\\"));
+    if drive.exists() || volume_device(&drive).is_ok() {
+        return Err(AppError::diagnostic("SETTINGS", "DRIVE_OCCUPIED",
+            "目标盘符已被占用；请改用空闲盘符。", true));
+    }
+    Ok(())
+}
+
+fn load_settings() -> Result<Option<Settings>> {
+    let path = settings_path()?;
+    if !plain_exists(&path)? { return Ok(None); }
+    let source = read_limited(&path, 4096)?;
+    Ok(Some(parse_settings(&source, true)?))
+}
+
+#[tauri::command]
+pub fn settings_get() -> Result<Option<Settings>> { load_settings() }
+
+#[tauri::command]
+pub fn settings_bootstrap_status(app: tauri::AppHandle) -> Result<&'static str> {
+    let path = settings_path()?;
+    if plain_exists(&path)? { return Ok("portable"); }
+    if plain_exists(&legacy_settings_path(&app)?)? { Ok("legacy") } else { Ok("new") }
+}
+
+#[tauri::command]
+pub fn settings_initialize(app: tauri::AppHandle, state: State<'_, VaultState>, migrate: bool) -> Result<Settings> {
+    if state.1.swap(true, Ordering::SeqCst) {
+        return Err(AppError::conflict("另一项授权或设置操作正在进行。"));
+    }
+    let _opening = OpeningGuard(&state.1);
+    if state.0.lock().map_err(|_| AppError::conflict("会话状态不可用。"))?.is_some()
+        || state.2.lock().map_err(|_| AppError::conflict("卸载状态不可用。"))?.is_some() {
+        return Err(AppError::conflict("请先锁定密码库并完成卸载。"));
+    }
+    let path = settings_path()?;
+    let legacy = if migrate { Some(legacy_settings_path(&app)?) } else { None };
+    initialize_settings_at(&path, legacy.as_deref())
+}
+
+fn initialize_settings_at(path: &Path, legacy: Option<&Path>) -> Result<Settings> {
+    if plain_exists(&path)? { return Err(AppError::exists("Portable 配置已经存在，不会覆盖。")); }
+    let (source, settings) = if let Some(legacy) = legacy {
+        if let Some(parent) = legacy.parent() { plain_metadata(parent)?; }
+        let source = read_limited(legacy, 4096)?;
+        let settings = parse_settings(&source, false)?;
+        (source, settings)
+    } else {
+        let settings = pending_settings();
+        let source = serde_json::to_string_pretty(&settings)
+            .map_err(|_| AppError::invalid("配置序列化失败。"))? + "\n";
+        (source, settings)
+    };
+    let parent = path.parent().ok_or_else(|| AppError::invalid("配置路径无效。"))?;
+    fs::create_dir_all(parent).map_err(AppError::io)?;
+    plain_metadata(parent)?;
+    write_atomic(&path, &source, false, 4096)?;
+    let reloaded = read_limited(&path, 4096)?;
+    parse_settings(&reloaded, true)?;
+    Ok(settings)
+}
+
+#[tauri::command]
+pub fn settings_save(state: State<'_, VaultState>, settings: Settings) -> Result<()> {
+    if state.1.swap(true, Ordering::SeqCst) {
+        return Err(AppError::conflict("另一项授权或设置操作正在进行。"));
+    }
+    let _opening = OpeningGuard(&state.1);
+    let active = state.0.lock().map_err(|_| AppError::conflict("会话状态不可用。"))?.is_some();
+    let pending = state.2.lock().map_err(|_| AppError::conflict("卸载状态不可用。"))?.is_some();
+    if active || pending { return Err(AppError::conflict("请先锁定密码库并完成卸载。")); }
+    validate_settings(&settings)?;
+    settings_mount_conflict(&settings)?;
+    validate_managed_files(&settings)?;
+    let path = settings_path()?;
+    let parent = path.parent().ok_or_else(|| AppError::invalid("配置路径无效。"))?;
+    fs::create_dir_all(parent).map_err(AppError::io)?;
+    plain_metadata(parent)?;
+    let source = serde_json::to_string_pretty(&settings)
+        .map_err(|_| AppError::invalid("配置序列化失败。"))? + "\n";
+    write_atomic(&path, &source, plain_exists(&path)?, 4096)?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn settings_pick_program(app: tauri::AppHandle, state: State<'_, VaultState>) -> Result<Option<String>> {
+    if session_active(&state) { return Err(AppError::conflict("请先锁定密码库。")); }
+    let selected = app.dialog().file().set_title("选择 VeraCrypt 程序").blocking_pick_file();
+    let Some(selected) = selected else { return Ok(None); };
+    let path = selected.into_path().map_err(|_| AppError::invalid("程序路径无效。"))?;
+    if !is_veracrypt_program(&path) || !plain_metadata(&path)?.is_file() {
+        return Err(AppError::invalid("请选择 VeraCrypt.exe 或 VeraCrypt-x64.exe。"));
+    }
+    Ok(Some(fs::canonicalize(path).map_err(AppError::io)?.to_string_lossy().into_owned()))
+}
+
+#[tauri::command]
+pub async fn settings_pick_container(app: tauri::AppHandle, state: State<'_, VaultState>) -> Result<Option<String>> {
+    if session_active(&state) { return Err(AppError::conflict("请先锁定密码库。")); }
+    let selected = app.dialog().file().set_title("选择 VeraCrypt 加密容器").blocking_pick_file();
+    let Some(selected) = selected else { return Ok(None); };
+    let path = selected.into_path().map_err(|_| AppError::invalid("容器路径无效。"))?;
+    if !plain_metadata(&path)?.is_file() { return Err(AppError::invalid("请选择普通容器文件。")); }
+    Ok(Some(fs::canonicalize(path).map_err(AppError::io)?.to_string_lossy().into_owned()))
+}
+
+fn parse_mount_letter(value: &str) -> Result<char> {
+    let mut chars = value.chars();
+    let letter = chars.next().ok_or_else(|| AppError::invalid("请选择单个挂载盘符。"))?.to_ascii_uppercase();
+    if chars.next().is_some() || !letter.is_ascii_alphabetic() || matches!(letter, 'A' | 'B' | 'C') {
+        return Err(AppError::invalid("挂载盘符无效。"));
+    }
+    Ok(letter)
+}
+
+fn is_veracrypt_program(path: &Path) -> bool {
+    matches!(path.file_name().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase().as_str(),
+        "veracrypt.exe" | "veracrypt-x64.exe")
+}
+
+struct OpeningGuard<'a>(&'a AtomicBool);
+impl Drop for OpeningGuard<'_> {
+    fn drop(&mut self) { self.0.store(false, Ordering::SeqCst); }
+}
 
 #[derive(Serialize, Deserialize)]
 struct Marker {
@@ -128,6 +403,22 @@ fn number_of_links(path: &Path) -> Result<u32> {
 }
 
 #[cfg(windows)]
+fn file_identity(path: &Path) -> Result<(u32, u64)> {
+    use std::os::windows::{ffi::OsStrExt, io::{AsRawHandle, FromRawHandle, OwnedHandle}};
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    // VeraCrypt holds a mounted container exclusively. Metadata requires no read access.
+    let raw = unsafe { CreateFileW(wide.as_ptr(), 0, 0x1 | 0x2 | 0x4,
+        std::ptr::null(), 3, 0, 0) };
+    if raw == -1 { return Err(AppError::io(io::Error::last_os_error())); }
+    let file = unsafe { OwnedHandle::from_raw_handle(raw as *mut std::ffi::c_void) };
+    let mut info: ByHandleFileInformation = unsafe { std::mem::zeroed() };
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return Err(AppError::io(io::Error::last_os_error()));
+    }
+    Ok((info.volume_serial, ((info.index_high as u64) << 32) | info.index_low as u64))
+}
+
+#[cfg(windows)]
 fn volume_device(root: &Path) -> Result<String> {
     use std::os::windows::ffi::OsStrExt;
     let letter = match root.components().next() {
@@ -161,14 +452,30 @@ fn volume_device(_: &Path) -> Result<String> {
     ))
 }
 
-fn require_veracrypt(device: &str) -> Result<()> {
-    if !device
-        .to_ascii_lowercase()
-        .starts_with("\\device\\veracryptvolume")
-    {
-        return Err(AppError::invalid("所选目录不在已挂载的 VeraCrypt 卷中。"));
+fn mount_letter(path: &Path) -> Result<char> {
+    match path.components().next() {
+        Some(Component::Prefix(prefix)) => match prefix.kind() {
+            Prefix::Disk(value) | Prefix::VerbatimDisk(value) => Ok((value as char).to_ascii_uppercase()),
+            _ => Err(AppError::invalid("请选择带盘符的 VeraCrypt 挂载卷。")),
+        },
+        _ => Err(AppError::invalid("请选择带盘符的 VeraCrypt 挂载卷。")),
     }
-    Ok(())
+}
+
+#[cfg(windows)]
+fn verified_mount(root: &Path) -> Result<(char, crate::mounts::MountedVolume)> {
+    let letter = mount_letter(root)?;
+    let mount = crate::mounts::mounted(letter).map_err(AppError::io)?
+        .ok_or_else(|| AppError::invalid("所选目录不在已挂载的 VeraCrypt 卷中。"))?;
+    if !crate::mounts::directory_on_mount(root, letter).map_err(AppError::io)? {
+        return Err(AppError::invalid("所选目录与 VeraCrypt 挂载卷不一致。"));
+    }
+    Ok((letter, mount))
+}
+
+#[cfg(not(windows))]
+fn verified_mount(_: &Path) -> Result<(char, ())> {
+    Err(AppError::invalid("此桌面版仅支持 Windows VeraCrypt 挂载卷。"))
 }
 
 fn read_marker(root: &Path) -> Result<Option<Marker>> {
@@ -208,11 +515,10 @@ fn validate_root(session: &VaultSession) -> Result<()> {
     if current != session.root {
         return Err(AppError::invalid("密码库根目录已改变。"));
     }
-    let device = volume_device(&session.root)?;
-    if device != session.device {
+    let (letter, mount) = verified_mount(&session.root)?;
+    if letter != session.letter || mount.id != session.mount_id || mount.instance_id != session.mount_instance {
         return Err(AppError::invalid("挂载卷已改变，请重新选择密码库。"));
     }
-    require_veracrypt(&device)?;
     validate_marker(&session.root, &session.marker_id)?;
     Ok(())
 }
@@ -411,18 +717,18 @@ fn write_atomic(target: &Path, source: &str, replace: bool, limit: u64) -> Resul
         .write(true)
         .create_new(true)
         .open(&temp)
-        .map_err(AppError::io)?;
-    file.write_all(source.as_bytes()).map_err(AppError::io)?;
-    file.sync_all().map_err(AppError::io)?;
+        .map_err(AppError::write_io)?;
+    file.write_all(source.as_bytes()).map_err(AppError::write_io)?;
+    file.sync_all().map_err(AppError::write_io)?;
     drop(file);
     if replace {
         plain_metadata(target)?;
-        replace_existing(&temp, target).map_err(AppError::io)?;
+        replace_existing(&temp, target).map_err(AppError::write_io)?;
     } else {
         if target.exists() {
             return Err(AppError::exists("目标目录中已有同名文件。"));
         }
-        rename_new(&temp, target).map_err(AppError::io)?;
+        rename_new(&temp, target).map_err(AppError::write_io)?;
     }
     drop(cleanup);
     let verified = read_limited(target, limit)?;
@@ -515,11 +821,10 @@ fn backup(
     Ok(name)
 }
 
-#[tauri::command]
-pub async fn vault_choose(
+async fn vault_choose(
     app: tauri::AppHandle,
-    state: State<'_, VaultState>,
-) -> Result<Option<String>> {
+    state: &VaultState,
+) -> Result<Option<OpenedVault>> {
     let selected = match app
         .dialog()
         .file()
@@ -531,12 +836,20 @@ pub async fn vault_choose(
             .map_err(|_| AppError::invalid("目录选择结果无效。"))?,
         None => return Ok(None),
     };
+    authorize_root(app, state, selected, None)
+}
+
+fn authorize_root(app: tauri::AppHandle, state: &VaultState, selected: PathBuf, owned: Option<OwnedMount>) -> Result<Option<OpenedVault>> {
     if !plain_metadata(&selected)?.is_dir() {
         return Err(AppError::invalid("请选择已有的密码库目录。"));
     }
     let root = fs::canonicalize(&selected).map_err(AppError::io)?;
-    let device = volume_device(&root)?;
-    require_veracrypt(&device)?;
+    let (letter, mount) = verified_mount(&root)?;
+    if let Some(owned_mount) = &owned {
+        if letter != owned_mount.letter || mount.id != owned_mount.mount_id || mount.instance_id != owned_mount.mount_instance {
+            return Err(AppError::invalid("所选密码库不在本次挂载的卷中。"));
+        }
+    }
     let marker = match read_marker(&root)? {
         Some(value) => value,
         None => {
@@ -558,10 +871,13 @@ pub async fn vault_choose(
         }
     };
     let session = VaultSession {
-        root,
+        root: root.clone(),
         marker_id: marker.id,
-        device,
+        letter,
+        mount_id: mount.id,
+        mount_instance: mount.instance_id,
         token: Uuid::new_v4().to_string(),
+        owned,
     };
     validate_root(&session)?;
     let token = session.token.clone();
@@ -569,19 +885,236 @@ pub async fn vault_choose(
         .0
         .lock()
         .map_err(|_| AppError::conflict("密码库正忙，请重试。"))? = Some(session);
-    Ok(Some(token))
+    let path = root.to_string_lossy().trim_start_matches(r"\\?\").to_string();
+    Ok(Some(OpenedVault { session: token, path }))
+}
+
+fn owned_is_current(owned: &OwnedMount) -> Result<bool> {
+    let mounted = crate::mounts::mounted(owned.letter).map_err(|error|
+        AppError::io(error).staged("VC_UNMOUNT", "MOUNT_QUERY_FAILED"))?;
+    let Some(mounted) = mounted else { return Ok(false); };
+    let mapped = crate::mounts::container_path(&mounted.container)
+        .ok_or_else(|| AppError::invalid("挂载容器路径无法核实。"))?;
+    if mounted.id != owned.mount_id || mounted.instance_id != owned.mount_instance
+        || file_identity(&mapped)? != owned.container_id {
+        return Err(AppError::invalid("挂载盘符身份已改变；不会卸载其他卷。"));
+    }
+    Ok(true)
+}
+
+fn unmount_owned(owned: &OwnedMount) -> Result<()> {
+    if !owned_is_current(owned)? { return Ok(()); }
+    let result = crate::veracrypt::unmount(&owned.exe, owned.letter);
+    for _ in 0..40 {
+        if !owned_is_current(owned)? { return Ok(()); }
+        if result.is_err() { break; }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    if let Err(error) = result {
+        return Err({
+            let mut result = AppError::diagnostic("VC_UNMOUNT", "UNMOUNT_FAILED",
+                "加密卷仍处于挂载状态，请检查占用程序后重试。", true);
+            result.native_code = error.native_code();
+            result.process_exit_code = error.exit_code();
+            result
+        });
+    }
+    Err(AppError::diagnostic("VC_UNMOUNT", "UNMOUNT_FAILED", "VeraCrypt 未确认卸载，请检查占用该卷的程序后重试。", true))
+}
+
+fn classify_failed_mount(observed: io::Result<Option<crate::mounts::MountedVolume>>, expected_container: (u32, u64)) -> AppError {
+    match observed {
+        Ok(None) => AppError::diagnostic("VC_MOUNT_RESULT", "MOUNT_FAILED_OR_CANCELLED", "VeraCrypt 未完成挂载；可能已取消或未能解锁容器。", true),
+        Ok(Some(mount)) => {
+            let matches_container = crate::mounts::container_path(&mount.container)
+                .and_then(|path| file_identity(&path).ok()) == Some(expected_container);
+            if matches_container {
+                AppError::diagnostic("VC_MOUNT_QUERY", "MOUNT_RESULT_UNCERTAIN", "VeraCrypt 报告挂载失败，但目标盘符出现已配置容器。应用未获得授权，也不会自动卸载；请在 VeraCrypt 手动核实。", true)
+            } else {
+                AppError::diagnostic("VC_MOUNT_QUERY", "MOUNT_IDENTITY_UNKNOWN", "挂载失败后目标盘符出现无法确认归属的卷。应用未获得授权，也不会自动卸载；请在 VeraCrypt 手动核实。", true)
+            }
+        }
+        Err(error) => AppError::io(error).staged("VC_MOUNT_QUERY", "MOUNT_QUERY_FAILED")
+            .with_message("挂载失败，且无法查询 VeraCrypt 的实际挂载状态。应用不会自动卸载；请在 VeraCrypt 手动核实。"),
+    }
+}
+
+fn failed_mount_message(letter: char, expected_container: (u32, u64)) -> AppError {
+    classify_failed_mount(crate::mounts::mounted(letter), expected_container)
+}
+
+async fn managed_open(app: tauri::AppHandle, state: &VaultState, settings: Settings) -> Result<Option<OpenedVault>> {
+    validate_settings(&settings).map_err(|error| error.staged("VC_LAUNCH", "CONFIG_INVALID"))?;
+    validate_managed_files(&settings)?;
+    let letter = parse_mount_letter(&settings.mount_letter)?;
+    let exe = fs::canonicalize(&settings.veracrypt_path).map_err(|error| AppError::io(error)
+        .missing_at("VC_LAUNCH", "VERACRYPT_NOT_FOUND", "找不到 VeraCrypt 程序。"))?;
+    let container = fs::canonicalize(&settings.container_path).map_err(|error| AppError::io(error)
+        .missing_at("VC_LAUNCH", "CONTAINER_NOT_FOUND", "找不到加密容器。"))?;
+    let drive = PathBuf::from(format!("{letter}:\\"));
+    if drive.exists() || volume_device(&drive).is_ok() {
+        return Err(AppError::diagnostic("VC_LAUNCH", "DRIVE_OCCUPIED", "目标盘符已被占用；没有启动挂载。", true));
+    }
+    let container_id = file_identity(&container).map_err(|error| error.at_stage("VC_LAUNCH"))?;
+    emit_stage(&app, "VC_LAUNCH");
+    if let Err(mount_error) = crate::veracrypt::mount(&exe, &container, letter) {
+        emit_stage(&app, "VC_MOUNT_RESULT");
+        let mut error = failed_mount_message(letter, container_id);
+        error.native_code = mount_error.native_code();
+        error.process_exit_code = mount_error.exit_code();
+        if mount_error.is_launch() {
+            if error.native_code == Some(1223) {
+                error = error.staged("VC_LAUNCH", "USER_CANCELLED").with_message("操作已取消。");
+            } else {
+                error = error.staged("VC_LAUNCH", "VC_LAUNCH_FAILED").with_message("无法启动 VeraCrypt 挂载操作。");
+            }
+        } else if matches!(mount_error, crate::veracrypt::OperationError::Wait(_)) {
+            error = error.staged("VC_MOUNT_RESULT", "VC_PROCESS_WAIT_FAILED")
+                .with_message("无法确认 VeraCrypt 进程结果；请检查实际挂载状态。");
+        }
+        return Err(error);
+    }
+    emit_stage(&app, "VC_MOUNT_RESULT");
+    emit_stage(&app, "VC_MOUNT_QUERY");
+    let mut mount = None;
+    let mut query_error = None;
+    for _ in 0..40 {
+        match crate::mounts::mounted(letter) {
+            Ok(Some(value)) => { mount = Some(value); break; }
+            Err(error) => query_error = Some(error),
+            Ok(None) => {},
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    let mount = match mount {
+        Some(value) => value,
+        None => {
+            return Err(query_error.map(|error| AppError::io(error).staged("VC_MOUNT_QUERY", "MOUNT_QUERY_FAILED"))
+                .unwrap_or_else(|| AppError::diagnostic("VC_MOUNT_QUERY", "MOUNT_NOT_FOUND", "VeraCrypt 已结束，但目标盘符未显示已挂载卷。", true)));
+        }
+    };
+    emit_stage(&app, "VC_IDENTITY_VERIFY");
+    let mapped = match crate::mounts::container_path(&mount.container) {
+        Some(path) => path,
+        None => {
+            return Err(AppError::diagnostic("VC_IDENTITY_VERIFY", "MOUNT_IDENTITY_UNKNOWN", "已挂载，但无法确认卷身份；请在 VeraCrypt 手动核实。", true));
+        }
+    };
+    let mapped_id = match file_identity(&mapped) {
+        Ok(id) => id,
+        Err(error) => {
+            let mut result = AppError::diagnostic("VC_IDENTITY_VERIFY", "MOUNT_IDENTITY_UNKNOWN", "已挂载，但无法确认卷身份；请在 VeraCrypt 手动核实。", true);
+            result.native_code = error.native_code;
+            return Err(result);
+        }
+    };
+    if mapped_id != container_id {
+        return Err(AppError::diagnostic("VC_IDENTITY_VERIFY", "MOUNT_IDENTITY_MISMATCH", "目标盘符挂载的不是已配置容器；不会操作该卷。", false));
+    }
+    let owned = OwnedMount { exe, letter, mount_id: mount.id, mount_instance: mount.instance_id, container_id };
+    let selected = drive.join(&settings.vault_directory);
+    let outcome = (|| {
+        emit_stage(&app, "VAULT_DIRECTORY_CHECK");
+        if !plain_metadata(&selected).map_err(|error| error.missing_at("VAULT_DIRECTORY_CHECK", "VAULT_DIRECTORY_NOT_FOUND",
+            "已解锁加密卷，但找不到指定密码库目录。"))?.is_dir() {
+            return Err(AppError::diagnostic("VAULT_DIRECTORY_CHECK", "VAULT_DIRECTORY_NOT_FOUND", "已解锁加密卷，但找不到指定密码库目录。", true));
+        }
+        emit_stage(&app, "VAULT_ROOT_AUTH");
+        authorize_root(app, state, selected, Some(owned.clone()))
+            .map_err(|error| error.at_stage("VAULT_ROOT_AUTH"))
+    })();
+    if outcome.as_ref().map_or(true, |value| value.is_none()) {
+        if let Err(_cleanup_error) = unmount_owned(&owned) {
+            *state.2.lock().map_err(|_| AppError::conflict("卸载状态不可用。"))? = Some(PendingUnmount::Verified(owned));
+            let mut original = outcome.err().unwrap_or_else(|| AppError::diagnostic("VAULT_ROOT_AUTH", "ROOT_AUTH_CANCELLED", "已取消密码库根目录确认。", true));
+            original.cleanup_code = Some("UNMOUNT_FAILED");
+            return Err(original);
+        }
+    }
+    outcome.and_then(|opened| opened.ok_or_else(||
+        AppError::diagnostic("VAULT_ROOT_AUTH", "ROOT_AUTH_CANCELLED", "已取消密码库根目录确认。", true)).map(Some))
+}
+
+#[tauri::command]
+pub async fn vault_open(app: tauri::AppHandle, state: State<'_, VaultState>) -> Result<Option<OpenedVault>> {
+    if session_active(&state) { return Err(AppError::conflict("请先完成当前会话的锁定或卸载。")); }
+    if state.1.swap(true, Ordering::SeqCst) { return Err(AppError::conflict("另一项授权或设置操作正在进行。")); }
+    let _opening = OpeningGuard(&state.1);
+    let settings = load_settings()?.ok_or_else(|| AppError::invalid("请先在 Settings 选择工作模式。"))?;
+    match settings.mode.as_str() {
+        "manual" => vault_choose(app, &state).await,
+        "managed" => managed_open(app, &state, settings).await,
+        _ => Err(AppError::invalid("工作模式配置无效。")),
+    }
 }
 
 #[tauri::command]
 pub async fn vault_close(state: State<'_, VaultState>, session: String) -> Result<()> {
-    let mut guard = state
-        .0
-        .lock()
-        .map_err(|_| AppError::conflict("密码库正忙，请重试。"))?;
-    if guard.as_ref().is_some_and(|value| value.token == session) {
-        *guard = None;
+    close_session(&state, &session)
+}
+
+fn close_session(state: &VaultState, session: &str) -> Result<()> {
+    let mut guard = state.0.lock().map_err(|_| AppError::conflict("密码库正忙，请重试。"))?;
+    let Some(current) = guard.as_ref() else { return Err(AppError::invalid("目录授权已失效。")); };
+    if current.token != session { return Err(AppError::invalid("目录授权已失效。")); }
+    let mut pending = state.2.lock().map_err(|_| AppError::conflict("卸载状态不可用。"))?;
+    let previous = guard.take().unwrap();
+    if let Some(owned) = previous.owned {
+        *pending = Some(PendingUnmount::Verified(owned.clone()));
+        unmount_owned(&owned)?;
+        *pending = None;
     }
     Ok(())
+}
+
+#[tauri::command]
+pub fn vault_unmount_pending(state: State<'_, VaultState>) -> Result<bool> {
+    Ok(state.2.lock().map_err(|_| AppError::conflict("卸载状态不可用。"))?.is_some())
+}
+
+#[tauri::command]
+pub fn vault_pending_status(state: State<'_, VaultState>) -> Result<&'static str> {
+    let mut pending = state.2.lock().map_err(|_| AppError::conflict("卸载状态不可用。"))?;
+    let Some(PendingUnmount::Verified(owned)) = pending.as_ref() else { return Ok("none"); };
+    match owned_is_current(owned) {
+        Ok(false) => { *pending = None; Ok("gone") }
+        Ok(true) => Ok("mounted"),
+        Err(_) => Ok("unknown"),
+    }
+}
+
+#[tauri::command]
+pub async fn vault_retry_unmount(state: State<'_, VaultState>) -> Result<()> {
+    let mut pending = state.2.lock().map_err(|_| AppError::conflict("卸载状态不可用。"))?;
+    match pending.as_ref().ok_or_else(|| AppError::invalid("没有待核实的挂载卷。"))? {
+        PendingUnmount::Verified(owned) => unmount_owned(owned)?,
+    }
+    *pending = None;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn vault_abandon_pending(state: State<'_, VaultState>) -> Result<()> {
+    if state.1.load(Ordering::SeqCst)
+        || state.0.lock().map_err(|_| AppError::conflict("会话状态不可用。"))?.is_some() {
+        return Err(AppError::conflict("文件操作尚未结束，不能关闭。"));
+    }
+    let mut pending = state.2.lock().map_err(|_| AppError::conflict("卸载状态不可用。"))?;
+    if pending.is_none() { return Err(AppError::invalid("没有待核实的挂载卷。")); }
+    *pending = None;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn vault_open_url(state: State<'_, VaultState>, session: String, url: String) -> Result<()> {
+    with_session(&state, &session, |_| {
+        let parsed = tauri::Url::parse(&url).map_err(|_| AppError::invalid("网址无效。"))?;
+        if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none()
+            || !parsed.username().is_empty() || parsed.password().is_some() {
+            return Err(AppError::invalid("只允许打开不含登录信息的 HTTP(S) 网址。"));
+        }
+        crate::external::open_http_url(&url).map_err(AppError::io)
+    })
 }
 
 #[tauri::command]
@@ -628,7 +1161,7 @@ pub async fn vault_write_layout(
         if current != expected {
             return Err(AppError::conflict(
                 "layout.json 已在其他程序中修改，请重新打开密码库。",
-            ));
+            ).staged("FILE_WRITE", "EXTERNAL_CHANGE"));
         }
         let data: serde_json::Value = serde_json::from_str(&source)
             .map_err(|_| AppError::invalid("layout.json 格式无效。"))?;
@@ -675,7 +1208,7 @@ pub async fn vault_write_record(
         if read_limited(&target, MAX_RECORD)? != expected {
             return Err(AppError::conflict(
                 "文件已被其他程序修改，请重新打开密码库后再编辑。",
-            ));
+            ).staged("FILE_WRITE", "EXTERNAL_CHANGE"));
         }
         write_atomic(&target, &source, true, MAX_RECORD)
     })
@@ -711,13 +1244,13 @@ pub async fn vault_move_record(
         if read_limited(&old, MAX_RECORD)? != expected {
             return Err(AppError::conflict(
                 "文件已被其他程序修改，请重新打开密码库后再编辑。",
-            ));
+            ).staged("FILE_WRITE", "EXTERNAL_CHANGE"));
         }
         let new = record_path(vault, &to_path, true)?;
         let verified = write_atomic(&new, &source, false, MAX_RECORD)?;
         if read_limited(&old, MAX_RECORD)? != expected {
             let _ = fs::remove_file(&new);
-            return Err(AppError::conflict("迁移期间原文件被修改，操作已停止。"));
+            return Err(AppError::conflict("迁移期间原文件被修改，操作已停止。").staged("FILE_WRITE", "EXTERNAL_CHANGE"));
         }
         if let Err(error) = fs::remove_file(&old) {
             let _ = fs::remove_file(&new);
@@ -753,7 +1286,7 @@ pub async fn vault_delete_record(
         let saved = backup(vault, &path, &expected, "record", &id)?;
         let target = record_path(vault, &path, false)?;
         if read_limited(&target, MAX_RECORD)? != expected {
-            return Err(AppError::conflict("删除前原文件被修改，操作已停止。"));
+            return Err(AppError::conflict("删除前原文件被修改，操作已停止。").staged("FILE_WRITE", "EXTERNAL_CHANGE"));
         }
         fs::remove_file(target).map_err(AppError::io)?;
         Ok(saved)
@@ -837,6 +1370,8 @@ fn read_selected_csv(selected: &Path) -> Result<String> {
 #[cfg(windows)]
 #[link(name = "Kernel32")]
 extern "system" {
+    fn CreateFileW(path: *const u16, access: u32, share: u32,
+        security: *const std::ffi::c_void, creation: u32, flags: u32, template: isize) -> isize;
     fn QueryDosDeviceW(name: *const u16, target: *mut u16, max: u32) -> u32;
     fn GetFileInformationByHandle(
         file: *mut std::ffi::c_void,
@@ -869,8 +1404,11 @@ mod tests {
             VaultSession {
                 root: fs::canonicalize(&self.0).unwrap(),
                 marker_id: String::new(),
-                device: "test-only".into(),
+                letter: 'T',
+                mount_id: [0; 32],
+                mount_instance: 0,
                 token: Uuid::new_v4().to_string(),
+                owned: None,
             }
         }
     }
@@ -960,7 +1498,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_escape_and_non_veracrypt_device() {
+    fn rejects_escape_and_normalizes_drive_prefixes() {
         let fixture = Fixture::new();
         let session = fixture.session();
         for bad in [
@@ -971,8 +1509,9 @@ mod tests {
         ] {
             assert!(record_path(&session, &bad, true).is_err());
         }
-        assert!(require_veracrypt("\\Device\\HarddiskVolume1").is_err());
-        assert!(require_veracrypt("\\Device\\VeraCryptVolumeA").is_ok());
+        assert_eq!(mount_letter(Path::new(r"V:\mypassword")).unwrap(), 'V');
+        assert_eq!(mount_letter(Path::new(r"\\?\V:\mypassword")).unwrap(), 'V');
+        assert!(mount_letter(Path::new(r"\\server\share\mypassword")).is_err());
         #[cfg(windows)]
         {
             let outside = Fixture::new();
@@ -1067,6 +1606,173 @@ mod tests {
         if fs::hard_link(&outside, &linked).is_ok() {
             let path = vec!["linked.md".into()];
             assert!(record_path(&session, &path, false).is_err());
+        }
+    }
+
+    #[test]
+    fn mount_input_cannot_name_a_system_drive_or_arbitrary_executable() {
+        assert_eq!(parse_mount_letter("t").unwrap(), 'T');
+        for invalid in ["", "C", "T:", "../T", "1", "TT"] {
+            assert!(parse_mount_letter(invalid).is_err());
+        }
+        assert!(is_veracrypt_program(Path::new(r"C:\tools\VeraCrypt-x64.exe")));
+        assert!(!is_veracrypt_program(Path::new(r"C:\tools\powershell.exe")));
+    }
+
+    #[test]
+    fn opening_state_blocks_window_close_and_resets() {
+        let state = VaultState::default();
+        assert!(!session_active(&state));
+        state.1.store(true, Ordering::SeqCst);
+        {
+            let _guard = OpeningGuard(&state.1);
+            assert!(session_active(&state));
+        }
+        assert!(!session_active(&state));
+        *state.2.lock().unwrap() = Some(PendingUnmount::Verified(OwnedMount {
+            exe: PathBuf::from(r"C:\fictional\VeraCrypt.exe"), letter: 'T',
+            mount_id: [1; 32], mount_instance: 7, container_id: (1, 2),
+        }));
+        assert!(session_active(&state));
+        *state.2.lock().unwrap() = None;
+        assert!(!session_active(&state));
+    }
+
+    #[test]
+    fn manual_close_revokes_session_without_unmount_request() {
+        let fixture = Fixture::new();
+        let state = VaultState::default();
+        let session = fixture.session();
+        let token = session.token.clone();
+        *state.0.lock().unwrap() = Some(session);
+        assert!(session_active(&state));
+        close_session(&state, &token).unwrap();
+        assert!(!session_active(&state));
+        assert!(state.2.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn structured_errors_keep_stage_code_and_native_number() {
+        let error = AppError::io(io::Error::from_raw_os_error(5))
+            .staged("VC_MOUNT_QUERY", "MOUNT_QUERY_FAILED");
+        let value = serde_json::to_value(error).unwrap();
+        assert_eq!(value["stage"], "VC_MOUNT_QUERY");
+        assert_eq!(value["code"], "MOUNT_QUERY_FAILED");
+        assert_eq!(value["native_code"], 5);
+        assert_eq!(value["retryable"], true);
+        let exit = crate::veracrypt::OperationError::Exit(7);
+        assert_eq!(exit.exit_code(), Some(7));
+        let denied = AppError::io(io::Error::from(io::ErrorKind::PermissionDenied))
+            .missing_at("VAULT_DIRECTORY_CHECK", "VAULT_DIRECTORY_NOT_FOUND", "找不到目录。");
+        assert_eq!(denied.code, "ACCESS_DENIED");
+        assert_eq!(denied.stage, Some("VAULT_DIRECTORY_CHECK"));
+    }
+
+    #[test]
+    fn settings_rejects_traversal_and_invalid_modes_without_real_files() {
+        let mut settings = Settings {
+            schema_version: 1, mode: "managed".into(),
+            veracrypt_path: r"C:\fictional\VeraCrypt.exe".into(),
+            container_path: r"C:\fictional\test.hc".into(),
+            mount_letter: "T".into(), vault_directory: "mypassword".into(),
+        };
+        assert!(validate_settings(&settings).is_ok());
+        settings.vault_directory = r"..\outside".into();
+        assert!(validate_settings(&settings).is_err());
+        settings.vault_directory = "mypassword".into();
+        settings.mount_letter = "C".into();
+        assert!(validate_settings(&settings).is_err());
+        settings.mode = "manual".into();
+        assert!(validate_settings(&settings).is_ok());
+        settings.mode = "unknown".into();
+        assert!(validate_settings(&settings).is_err());
+    }
+
+    #[test]
+    fn portable_settings_follow_executable_and_copies_are_independent() {
+        let fixture = Fixture::new();
+        let original = fixture.0.join("original");
+        let moved = fixture.0.join("moved");
+        let copy = fixture.0.join("copy");
+        fs::create_dir(&original).unwrap();
+        let exe = original.join("mypassword.exe");
+        fs::write(&exe, b"fictional executable").unwrap();
+        let first = portable_settings_path(&exe).unwrap();
+        assert_eq!(first, fs::canonicalize(&exe).unwrap().parent().unwrap().join("config/config.json"));
+        let pending = initialize_settings_at(&first, None).unwrap();
+        assert!(pending.mode.is_empty());
+        assert!(initialize_settings_at(&first, None).is_err());
+        let before_move = fs::read_to_string(&first).unwrap();
+        fs::rename(&original, &moved).unwrap();
+        let moved_path = portable_settings_path(&moved.join("mypassword.exe")).unwrap();
+        assert_eq!(fs::read_to_string(&moved_path).unwrap(), before_move);
+        fs::create_dir(&copy).unwrap();
+        fs::copy(moved.join("mypassword.exe"), copy.join("mypassword.exe")).unwrap();
+        fs::create_dir(copy.join("config")).unwrap();
+        fs::copy(&moved_path, copy.join("config/config.json")).unwrap();
+        let copy_path = portable_settings_path(&copy.join("mypassword.exe")).unwrap();
+        let mut configured = pending;
+        configured.mode = "manual".into();
+        let source = serde_json::to_string(&configured).unwrap();
+        write_atomic(&copy_path, &source, true, 4096).unwrap();
+        assert_eq!(parse_settings(&fs::read_to_string(&copy_path).unwrap(), true).unwrap().mode, "manual");
+        assert!(parse_settings(&fs::read_to_string(&moved_path).unwrap(), true).unwrap().mode.is_empty());
+    }
+
+    #[test]
+    fn portable_migration_copies_without_overwriting_legacy_or_bad_json() {
+        let fixture = Fixture::new();
+        let legacy = fixture.0.join("legacy.json");
+        let portable = fixture.0.join("config/config.json");
+        fs::write(&legacy, b"broken json").unwrap();
+        assert!(initialize_settings_at(&portable, Some(&legacy)).is_err());
+        assert!(!portable.exists());
+        assert_eq!(fs::read(&legacy).unwrap(), b"broken json");
+        let valid = serde_json::to_string(&Settings {
+            schema_version: 1, mode: "manual".into(), veracrypt_path: String::new(),
+            container_path: String::new(), mount_letter: String::new(), vault_directory: String::new()
+        }).unwrap();
+        fs::write(&legacy, &valid).unwrap();
+        let migrated = initialize_settings_at(&portable, Some(&legacy)).unwrap();
+        assert_eq!(migrated.mode, "manual");
+        assert_eq!(fs::read_to_string(&portable).unwrap(), valid);
+        assert_eq!(fs::read_to_string(&legacy).unwrap(), valid);
+        assert!(initialize_settings_at(&portable, Some(&legacy)).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn container_identity_uses_file_id_instead_of_path_spelling() {
+        let fixture = Fixture::new();
+        let first = fixture.0.join("first.bin");
+        let second = fixture.0.join("second.bin");
+        fs::write(&first, "fictional").unwrap();
+        fs::write(&second, "fictional").unwrap();
+        assert_eq!(file_identity(&first).unwrap(), file_identity(&first).unwrap());
+        assert_ne!(file_identity(&first).unwrap(), file_identity(&second).unwrap());
+        let missing = file_identity(&fixture.0.join("missing.bin")).unwrap_err();
+        assert_eq!(missing.code, "FILE_NOT_FOUND");
+        assert_eq!(missing.native_code, Some(2));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn failed_mount_never_creates_an_unmount_request() {
+        let fixture = Fixture::new();
+        let container = fixture.0.join("fictional.hc");
+        fs::write(&container, "fictional").unwrap();
+        let identity = file_identity(&container).unwrap();
+        let observed = crate::mounts::MountedVolume {
+            id: [1; 32], instance_id: 7,
+            container: container.to_string_lossy().into_owned(),
+        };
+        let absent = classify_failed_mount(Ok(None), identity);
+        let matching = classify_failed_mount(Ok(Some(observed.clone())), identity);
+        let different = classify_failed_mount(Ok(Some(observed)), (identity.0, identity.1.wrapping_add(1)));
+        let unreadable = classify_failed_mount(Err(io::Error::other("synthetic query failure")), identity);
+        assert_eq!(absent.code, "MOUNT_FAILED_OR_CANCELLED");
+        for result in [matching, different, unreadable] {
+            assert!(result.message.contains("不会自动卸载"));
         }
     }
 }

@@ -14,14 +14,20 @@
       {
         "label": "main",
         "title": "Mypassword.",
+        "visible": false,
         "width": 1100,
         "height": 760,
         "minWidth": 700,
-        "minHeight": 500
+        "minHeight": 500,
+        "incognito": true,
+        "devtools": false,
+        "generalAutofillEnabled": false,
+        "onNewWindow": { "action": "deny" }
       }
     ],
     "security": {
-      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost ws://localhost:*"
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'",
+      "devCsp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost ws://localhost:* ws://127.0.0.1:*; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'"
     }
   },
   "bundle": {

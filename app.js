@@ -2,6 +2,7 @@ let root = null;
 let records = [];
 let busy = false;
 let editing = false;
+let lifecycleState = "Locked";
 let layoutOrder = [];
 let layoutSource = null;
 let layoutWarning = "";
@@ -9,11 +10,13 @@ const expandedCards = new Set();
 const categoryFolders = new Set();
 const KEY_PRESETS = { url: "网址", username: "用户名", password: "密码", email: "邮箱", phone: "电话", recovery_code: "恢复码" };
 let activeCardDrag = null;
+let cancelCardDrag = null;
 const $ = id => document.getElementById(id);
 const status = $("status");
 const cards = $("cards");
 const setStatus = message => { status.textContent = message; };
-const errorStatus = error => { setStatus(`${error.name || "Error"}: ${error.message || "操作失败"}`); };
+const errorStatus = error => { setStatus(window.__TAURI__?.core?.invoke
+    ? TauriVaultStorage.describeError(error) : `${error.name || "Error"}: ${error.message || "操作失败"}`); };
 const categoryOf = record => record.path.slice(0, -1).join("/") || "未分类";
 function validCategory(category) {
     return category && category.split("/").every(part => part && part !== "." && part !== ".." &&
@@ -154,6 +157,7 @@ async function loadLayout() {
 }
 
 async function saveLayout(order) {
+    if (lifecycleState === "Locking") throw new Error("正在锁定密码库。");
     if (!root || layoutWarning) throw new Error(layoutWarning || "密码库未打开");
     if (order.length !== records.length || new Set(order).size !== order.length) throw new Error("排序列表与当前记录不一致");
     const source = JSON.stringify({ schema_version: 1, order }, null, 2) + "\n";
@@ -168,7 +172,7 @@ async function saveLayout(order) {
 function bindCardDrag(card, handle) {
     handle.addEventListener("pointerdown", event => {
         if (event.pointerType === "mouse" && event.button !== 0) return;
-        if (busy || editing || activeCardDrag) return;
+        if (busy || editing || activeCardDrag || lifecycleState === "Locking") return;
         if ($("search").value.trim() || $("category").value) {
             setStatus("请先清除搜索和分类筛选，再拖动卡片排序。");
             return;
@@ -186,6 +190,7 @@ function bindCardDrag(card, handle) {
             document.removeEventListener("pointerup", up);
             document.removeEventListener("pointercancel", cancel);
             if (activeCardDrag === state) activeCardDrag = null;
+            cancelCardDrag = null;
         };
         const placeFloatingCard = pointer => {
             card.style.left = `${pointer.clientX - state.offsetX}px`;
@@ -254,6 +259,7 @@ function bindCardDrag(card, handle) {
         };
         const up = pointer => { if (pointer.pointerId === state.id) void finish(false); };
         const cancel = pointer => { if (pointer.pointerId === state.id) void finish(true); };
+        cancelCardDrag = () => finish(true);
         document.addEventListener("pointermove", move);
         document.addEventListener("pointerup", up);
         document.addEventListener("pointercancel", cancel);
@@ -359,7 +365,10 @@ function fieldRow(record, field, index) {
             event.preventDefault();
             if (event.detail > 1) return;
             clearTimeout(openTimer);
-            openTimer = setTimeout(() => window.open(safeUrl, "_blank", "noopener,noreferrer"), 240);
+            openTimer = setTimeout(() => {
+                if (desktop) void root?.openUrl(safeUrl).catch(errorStatus);
+                else window.open(safeUrl, "_blank", "noopener,noreferrer");
+            }, 240);
         });
     }
     value.tabIndex = 0;
@@ -506,6 +515,7 @@ function renderCard(record) {
 }
 
 async function saveRecord(record, fields, changes = {}) {
+    if (lifecycleState === "Locking") throw new Error("正在锁定密码库。");
     if (busy) throw new Error("另一项写入尚未完成，请稍后重试。");
     if (!root) throw new Error("密码库目录未打开。");
     busy = true;
@@ -532,11 +542,13 @@ async function saveRecord(record, fields, changes = {}) {
 }
 
 async function backupRecord(record, reason) {
+    if (lifecycleState === "Locking") throw new Error("正在锁定密码库。");
     if (!root) throw new Error("密码库目录未打开");
     return root.backupRecord(record.path, record.source, reason, record.parsed.meta.id);
 }
 
 async function deleteRecord(record) {
+    if (lifecycleState === "Locking") throw new Error("正在锁定密码库。");
     if (busy) throw new Error("另一项写入尚未完成，请稍后重试。");
     busy = true;
     try {
@@ -549,7 +561,7 @@ async function deleteRecord(record) {
 }
 
 function editField(record, row, index) {
-    if (busy || editing) return;
+    if (busy || editing || lifecycleState === "Locking") return;
     editing = true;
     const previous = record.parsed.fields[index];
     $("field-key").value = previous?.key || "";
@@ -611,7 +623,7 @@ function editField(record, row, index) {
 }
 
 function editDetails(record) {
-    if (busy || editing) return;
+    if (busy || editing || lifecycleState === "Locking") return;
     editing = true;
     $("detail-title").value = record.parsed.meta.title;
     const available = [...new Set([...categoryFolders, ...records.map(categoryOf), categoryOf(record)])].sort();
@@ -668,27 +680,222 @@ function editDetails(record) {
     dialog.showModal();
 }
 
-$("open").addEventListener("click", async () => {
-    if (busy || editing) return;
+const desktop = Boolean(window.__TAURI__?.core?.invoke);
+let configuredSettings = null;
+let openStage = null;
+const showHome = () => {
+    if (!desktop) return;
+    $("home-view").hidden = false;
+    $("vault-view").hidden = true;
+    document.body.dataset.view = "home";
+};
+const showVault = () => {
+    if (!desktop) return;
+    $("home-view").hidden = true;
+    $("vault-view").hidden = false;
+    document.body.dataset.view = "vault";
+};
+const showBlank = () => {
+    if (!desktop) return;
+    $("home-view").hidden = true;
+    $("vault-view").hidden = true;
+    document.body.dataset.view = "home";
+};
+const clearPath = () => { $("vault-path").textContent = ""; $("vault-path").title = ""; $("vault-path").hidden = true; };
+const hasUnmountPending = () => TauriVaultStorage.unmountPending();
+const showPath = path => {
+    if (!desktop || !path) return;
+    $("vault-path").textContent = path;
+    $("vault-path").title = path;
+    $("vault-path").hidden = false;
+};
+function showUnmountFailure(error) {
+    lifecycleState = "UnmountFailed";
+    showBlank();
+    const message = TauriVaultStorage.describeError(error);
+    const advice = /身份|核实|挂载结果|容器/.test(message)
+        ? "请在 VeraCrypt 核实该盘符，必要时手动卸载，然后重试。"
+        : "请检查占用该卷的其他程序，然后重试。";
+    $("lock-error-message").textContent = `${message} ${advice}`;
+    if (!$("lock-error-dialog").open) $("lock-error-dialog").showModal();
+}
+$("lock-error-dialog").addEventListener("cancel", event => event.preventDefault());
+function updateSettingsForm() { $("managed-settings").hidden = $("setting-mode").value !== "managed"; }
+$("setting-mode").addEventListener("change", updateSettingsForm);
+for (let code = 68; code <= 90; code++) {
+    const letter = String.fromCharCode(code);
+    $("setting-letter").add(new Option(`${letter}:`, letter));
+}
+function openSettings() {
+    if (busy || root || lifecycleState === "Locking") return;
+    const value = configuredSettings || {};
+    $("setting-mode").value = value.mode || "manual";
+    $("setting-exe").value = value.veracrypt_path || "";
+    $("setting-container").value = value.container_path || "";
+    $("setting-letter").value = value.mount_letter || "X";
+    $("setting-directory").value = value.vault_directory || "mypassword";
+    $("settings-error").hidden = true;
+    updateSettingsForm();
+    $("settings-cancel").hidden = !configuredSettings?.mode;
+    $("settings-dialog").showModal();
+}
+$("settings-open").addEventListener("click", openSettings);
+$("settings-cancel").addEventListener("click", () => $("settings-dialog").close());
+$("settings-dialog").addEventListener("cancel", event => { if (!configuredSettings?.mode) event.preventDefault(); });
+for (const [button, input, pick] of [
+    ["setting-exe-pick", "setting-exe", () => TauriVaultStorage.pickProgram()],
+    ["setting-container-pick", "setting-container", () => TauriVaultStorage.pickContainer()]
+]) {
+    $(button).addEventListener("click", async () => {
+        try { const path = await pick(); if (path) $(input).value = path; }
+        catch (error) { $("settings-error").textContent = error.message || "选择文件失败。"; $("settings-error").hidden = false; }
+    });
+}
+$("settings-form").addEventListener("submit", async event => {
+    event.preventDefault();
+    const settings = {
+        schema_version: 1,
+        mode: $("setting-mode").value,
+        veracrypt_path: $("setting-exe").value.trim(),
+        container_path: $("setting-container").value.trim(),
+        mount_letter: $("setting-letter").value,
+        vault_directory: $("setting-directory").value.trim()
+    };
+    $("settings-save").disabled = true;
     busy = true;
     try {
+        await TauriVaultStorage.saveSettings(settings);
+        configuredSettings = settings;
+        $("settings-dialog").close();
+    } catch (error) {
+        $("settings-error").textContent = TauriVaultStorage.describeError(error);
+        $("settings-error").hidden = false;
+    } finally { busy = false; $("settings-save").disabled = false; }
+});
+if (!desktop) {
+    $("home-view").hidden = true;
+    $("vault-view").hidden = false;
+    $("open").textContent = "打开密码库";
+    $("exit").textContent = "退出";
+} else {
+    $("open").hidden = true;
+    $("startup-error-close").addEventListener("click", () => $("startup-error-dialog").close());
+    void window.__TAURI__.event.listen("mypassword-open-stage", event => {
+        if (typeof event.payload === "string") openStage = event.payload;
+    });
+    const chooseMigration = () => new Promise(resolve => {
+        const dialog = $("migration-dialog");
+        const errorBox = $("migration-error");
+        const buttons = [$("migration-new"), $("migration-copy")];
+        errorBox.hidden = true;
+        dialog.oncancel = event => event.preventDefault();
+        const choose = async migrate => {
+            buttons.forEach(button => { button.disabled = true; });
+            try {
+                const settings = await TauriVaultStorage.initializeSettings(migrate);
+                dialog.close();
+                resolve(settings);
+            } catch (error) {
+                errorBox.textContent = migrate
+                    ? `${TauriVaultStorage.describeError(error)} 旧配置未被修改。可选择创建全新设置。`
+                    : `${TauriVaultStorage.describeError(error)} 无法在程序所在目录创建配置；请将软件移至可写目录。`;
+                errorBox.hidden = false;
+                buttons.forEach(button => { button.disabled = false; });
+            }
+        };
+        $("migration-copy").onclick = () => void choose(true);
+        $("migration-new").onclick = () => void choose(false);
+        dialog.showModal();
+    });
+    void (async () => {
+        let startupError = null;
+        let windowShown = false;
+        try {
+            const status = await TauriVaultStorage.bootstrapStatus();
+            if (status === "portable") {
+                configuredSettings = await TauriVaultStorage.settings();
+            } else if (status === "legacy") {
+                showHome();
+                await window.__TAURI__.window.getCurrentWindow().show();
+                windowShown = true;
+                configuredSettings = await chooseMigration();
+            } else if (status === "new") {
+                configuredSettings = await TauriVaultStorage.initializeSettings(false);
+            } else { throw new Error("未知配置初始化状态。"); }
+        } catch (error) {
+            startupError = error;
+        }
+        showHome();
+        try { if (!windowShown) await window.__TAURI__.window.getCurrentWindow().show(); }
+        catch (error) { window.alert(`无法显示应用窗口：${error.message || "未知错误"}`); return; }
+        if (startupError) {
+            $("startup-error-message").textContent = `${TauriVaultStorage.describeError(startupError)} 原配置未被自动覆盖，请检查程序目录或在 Settings 中明确修改。`;
+            $("startup-error-dialog").showModal();
+        }
+        if (!startupError && !configuredSettings?.mode) openSettings();
+    })();
+}
+
+async function openVault() {
+    if (busy || editing || ["Locking", "UnmountPending", "UnmountFailed"].includes(lifecycleState)) return;
+    if (root) { setStatus("请先锁定当前密码库。"); return; }
+    busy = true;
+    openStage = desktop && configuredSettings?.mode === "managed" ? "VC_LAUNCH" : "VAULT_ROOT_AUTH";
+    lifecycleState = desktop && configuredSettings?.mode === "managed" ? "Mounting" : "Verifying";
+    setStatus(lifecycleState === "Mounting" ? "正在挂载密码库…" : "正在验证密码库…");
+    try {
         const chosen = await VaultStorage.open();
-        if (!chosen) return;
-        if (root) await root.close().catch(() => {});
+        if (!chosen) { lifecycleState = "Locked"; setStatus("操作已取消。"); return; }
+        lifecycleState = "Verifying";
         root = chosen;
         expandedCards.clear();
         $("search").value = "";
-        setEnabled(true);
+        setEnabled(false);
         await loadLayout();
-        await refresh();
-    } catch (error) { if (error.name !== "AbortError") errorStatus(error); }
-    finally { busy = false; }
-});
+        openStage = "VAULT_SCAN";
+        try { await refresh(); }
+        catch (error) { throw desktop ? TauriVaultStorage.stageError(error, "VAULT_SCAN", "SCAN_FAILED") : error; }
+        openStage = "VAULT_LOAD_COMPLETE";
+        showPath(chosen.displayPath);
+        showVault();
+        setEnabled(true);
+        lifecycleState = "Unlocked";
+    } catch (error) {
+        if (desktop && !error.stage) error = TauriVaultStorage.stageError(error, openStage || "VAULT_ROOT_AUTH", "OPEN_FAILED");
+        if (root) {
+            const failed = root;
+            root = null;
+            records = [];
+            expandedCards.clear();
+            layoutOrder = [];
+            layoutSource = null;
+            setEnabled(false);
+            render();
+            try { await failed.close(); }
+            catch (closeError) { error = TauriVaultStorage.attachCleanupError(error, closeError); }
+        }
+        clearPath();
+        showHome();
+        try {
+            if (desktop && await hasUnmountPending()) {
+                showUnmountFailure(error);
+                return;
+            }
+            lifecycleState = desktop && configuredSettings?.mode === "managed" ? "MountFailed" : "Locked";
+            if (error.name !== "AbortError") desktop ? window.alert(TauriVaultStorage.describeError(error)) : errorStatus(error);
+        } catch {
+            lifecycleState = "MountFailed";
+            window.alert("无法核实应用的卸载状态。请在 VeraCrypt 检查挂载列表；应用不会猜测卷的归属或自动卸载。");
+        }
+    } finally { busy = false; }
+}
+$("open").addEventListener("click", () => void openVault());
+$("home-open").addEventListener("click", () => void openVault());
 $("search").addEventListener("input", render);
 $("category").addEventListener("change", () => { if (!editing) render(); });
 
 $("add-record").addEventListener("click", async () => {
-    if (!root || busy || editing) return;
+    if (!root || busy || editing || lifecycleState === "Locking") return;
     busy = true;
     let id = null;
     try {
@@ -711,7 +918,7 @@ $("add-record").addEventListener("click", async () => {
 });
 
 $("export").addEventListener("click", async () => {
-    if (!root || busy || editing) return;
+    if (!root || busy || editing || lifecycleState === "Locking") return;
     busy = true;
     try {
         const name = `records-${Date.now()}-${crypto.randomUUID().slice(0, 8)}.csv`;
@@ -722,7 +929,7 @@ $("export").addEventListener("click", async () => {
 });
 
 $("import").addEventListener("click", async () => {
-    if (!root || busy || editing) return;
+    if (!root || busy || editing || lifecycleState === "Locking") return;
     busy = true;
     try {
         const text = await root.pickCsv();
@@ -792,22 +999,136 @@ $("import").addEventListener("click", async () => {
     finally { busy = false; }
 });
 
-$("exit").addEventListener("click", async () => {
-    if (busy) { setStatus("请等待当前操作完成。"); return; }
-    if (editing && !confirm("当前编辑未保存，确定退出吗？")) return;
+async function lockVault() {
+    if (lifecycleState === "Locking") return false;
+    if (desktop && !root) {
+        try {
+            if (await hasUnmountPending()) {
+                showUnmountFailure(new Error("应用挂载的卷仍未卸载。"));
+                return false;
+            }
+        } catch {
+            window.alert("无法核实应用的卸载状态，请在 VeraCrypt 检查挂载列表。");
+            return false;
+        }
+    }
+    if (busy && ["Mounting", "Verifying"].includes(lifecycleState)) {
+        setStatus("请先完成或取消当前挂载与授权操作。");
+        return false;
+    }
+    if (editing && !confirm("当前编辑未保存，确定锁定并丢弃编辑内容吗？")) return false;
+    lifecycleState = "Locking";
+    setStatus("正在等待写入完成并锁定…");
+    while (busy) await new Promise(resolve => setTimeout(resolve, 30));
+    if (cancelCardDrag) await cancelCardDrag();
+    busy = true;
     const previous = root;
+    let closedManually = false;
+    if (desktop && configuredSettings?.mode === "manual" && previous) {
+        try {
+            await previous.close();
+            closedManually = true;
+        } catch (error) {
+            lifecycleState = "Unlocked";
+            busy = false;
+            window.alert(`无法撤销密码库访问授权：${error.message || "未知错误"}`);
+            return false;
+        }
+    }
     root = null;
-    if (previous) await previous.close().catch(errorStatus);
+    clearPath();
     records = [];
     expandedCards.clear();
+    categoryFolders.clear();
     layoutOrder = [];
     layoutSource = null;
     layoutWarning = "";
     editing = false;
+    for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
+    for (const dialog of [$("field-dialog"), $("details")]) {
+        dialog.oncancel = null;
+        for (const element of dialog.querySelectorAll("*")) {
+            element.onclick = null;
+            element.onsubmit = null;
+            element.onchange = null;
+            if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) {
+                if (element.type === "checkbox") element.checked = false;
+                else element.value = "";
+            }
+        }
+    }
+    $("detail-category").replaceChildren();
+    for (const id of ["field-error", "detail-error"]) $(id).textContent = "";
     $("search").value = "";
     $("category").replaceChildren(new Option("全部分类", ""));
     setEnabled(false);
     render();
-    setStatus("页面已清空。请按现有流程关闭窗口并卸载加密卷。");
+    if (desktop) showHome();
+    try {
+        if (desktop && previous && !closedManually) lifecycleState = "UnmountPending";
+        if (previous && !closedManually) await previous.close();
+        lifecycleState = "Locked";
+        setStatus(desktop ? "已锁定。" : "页面已清空。请按现有流程关闭窗口并卸载加密卷。");
+        return true;
+    } catch (error) {
+        try {
+            if (desktop && await hasUnmountPending()) showUnmountFailure(error);
+            else {
+                lifecycleState = "Locked";
+                desktop ? window.alert(error.message || "锁定失败。") : errorStatus(error);
+            }
+        } catch {
+            lifecycleState = "Error";
+            window.alert("无法核实应用的卸载状态，请在 VeraCrypt 检查挂载列表。");
+        }
+        return false;
+    } finally { busy = false; }
+}
+async function exitAfterLock() {
+    if (!await lockVault()) return;
+    if (!desktop) return;
+    try { await window.__TAURI__.window.getCurrentWindow().close(); }
+    catch (error) {
+        showHome();
+        window.alert(`密码库已锁定，但窗口未能关闭：${error.message || "未知错误"}`);
+    }
+}
+$("retry-unmount").addEventListener("click", async () => {
+    if (lifecycleState !== "UnmountFailed") return;
+    $("retry-unmount").disabled = true;
+    try {
+        await TauriVaultStorage.retryUnmount();
+        $("lock-error-dialog").close();
+        try { await window.__TAURI__.window.getCurrentWindow().close(); }
+        catch (error) { showHome(); window.alert(`加密卷已卸载，但窗口未能关闭：${error.message || "未知错误"}`); }
+    } catch (error) { showUnmountFailure(error); }
+    finally { $("retry-unmount").disabled = false; }
+});
+$("lock-return").addEventListener("click", () => $("lock-error-dialog").close());
+$("lock-close-anyway").addEventListener("click", async () => {
+    $("lock-close-anyway").disabled = true;
+    try {
+        await TauriVaultStorage.abandonPending();
+        $("lock-error-dialog").close();
+        await window.__TAURI__.window.getCurrentWindow().close();
+    } catch (error) {
+        $("lock-error-message").textContent = TauriVaultStorage.describeError(error);
+    } finally { $("lock-close-anyway").disabled = false; }
+});
+$("exit").addEventListener("click", () => void exitAfterLock());
+if (desktop) window.__TAURI__.event.listen("mypassword-close-requested", async () => {
+    if (lifecycleState !== "UnmountFailed") { await exitAfterLock(); return; }
+    try {
+        const status = await TauriVaultStorage.pendingStatus();
+        if (status === "gone" || status === "none") {
+            $("lock-error-dialog").close();
+            await window.__TAURI__.window.getCurrentWindow().close();
+        } else {
+            $("lock-error-message").textContent = status === "mounted"
+                ? "加密卷仍处于挂载状态。可重试卸载，或仍然关闭程序并自行检查 VeraCrypt。"
+                : "无法核实加密卷状态。可重试核验，或仍然关闭程序并自行检查 VeraCrypt。";
+            if (!$("lock-error-dialog").open) $("lock-error-dialog").showModal();
+        }
+    } catch (error) { showUnmountFailure(error); }
 });
 render();

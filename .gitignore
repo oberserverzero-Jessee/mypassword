@@ -1,5 +1,9 @@
 # Vault and runtime data must never enter source control.
 /Vault.hc
+/config.json
+/config/
+/**/config.json
+/**/*.jsonl
 /**/*.hc
 /VeraCrypt/
 /.mypassword-session.json

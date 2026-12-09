@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Mypassword</title>
+    <title>Mypassword.</title>
     <link rel="stylesheet" href="./style.css">
     <script src="./brand-data.js" defer></script>
     <script src="./data.js" defer></script>
@@ -13,16 +13,27 @@
     <script src="./app.js" defer></script>
 </head>
 <body>
-    <main class="shell">
+    <main id="home-view" class="home-view">
+        <button id="settings-open" type="button" class="settings-gear" aria-label="Settings" title="Settings">
+            <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10.4 2.8h3.2l.5 2a7.5 7.5 0 0 1 1.7.9l1.9-.8 2.2 2.2-.8 1.9c.4.5.7 1.1.9 1.7l2 .5v3.2l-2 .5a7.5 7.5 0 0 1-.9 1.7l.8 1.9-2.2 2.2-1.9-.8c-.5.4-1.1.7-1.7.9l-.5 2h-3.2l-.5-2a7.5 7.5 0 0 1-1.7-.9l-1.9.8-2.2-2.2.8-1.9a7.5 7.5 0 0 1-.9-1.7l-2-.5v-3.2l2-.5c.2-.6.5-1.2.9-1.7l-.8-1.9 2.2-2.2 1.9.8c.5-.4 1.1-.7 1.7-.9z"/><circle cx="12" cy="12" r="3"/></svg>
+        </button>
+        <div class="home-center">
+            <h1>Mypassword.</h1>
+            <button id="home-open" type="button" class="home-open"><svg viewBox="0 0 24 24" width="23" height="23" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0"/></svg><span>Open my password vault</span></button>
+            <p class="home-translation">打开我的密码库</p>
+        </div>
+    </main>
+    <main id="vault-view" class="shell" hidden>
         <header class="topbar">
             <div>
                 <p class="eyebrow">LOCAL VAULT</p>
                 <h1>Mypassword<span>.</span></h1>
-                <p class="subtitle">每个 Markdown 文件是一张卡片。选择 V: 内的密码库根目录。</p>
+                <p class="subtitle">每个 Markdown 文件是一张卡片。选择已挂载卷中的密码库根目录。</p>
             </div>
             <div class="actions">
-                <button id="open" type="button" class="primary">打开密码库</button>
-                <button id="exit" type="button" class="quiet">退出</button>
+                <button id="open" type="button" class="primary">Open Mounted Vault</button>
+                <span id="vault-path" class="vault-path" title="" hidden></span>
+                <button id="exit" type="button" class="quiet">Lock</button>
             </div>
         </header>
         <div class="toolbar">
@@ -33,10 +44,14 @@
         </div>
         <p id="status" role="status" aria-live="polite">尚未选择密码库目录。</p>
         <section id="cards" class="cards" aria-label="条目卡片"></section>
-        <div id="empty" class="empty">点击“打开密码库”，选择 V: 内包含分类目录的根文件夹。</div>
+        <div id="empty" class="empty">选择已挂载加密卷中的密码库根目录。</div>
         <button id="add-record" class="add-record" type="button" aria-label="新建记录" title="新建空白记录" disabled>＋</button>
     </main>
     <dialog id="details"><form id="details-form"><h2 id="detail-heading">编辑卡片</h2><label>名称<input id="detail-title" required></label><label>分类目录<select id="detail-category"></select></label><label id="detail-new-category-wrap" hidden>新类别<input id="detail-new-category"></label><label>本地图标（品牌 slug 或 custom/文件名.svg；留空自动匹配）<input id="detail-icon" autocomplete="off"></label><label>备注及正文 Markdown<textarea id="detail-body" rows="12"></textarea></label><p id="detail-error" class="dialog-error" role="alert" hidden></p><div class="form-actions"><button id="detail-delete" type="button" class="danger">删除卡片</button><button id="detail-cancel" type="button">取消</button><button id="detail-save" type="submit" class="primary">保存</button></div></form></dialog>
     <dialog id="field-dialog"><form id="field-form"><h2>编辑字段</h2><label>Key 预设<select id="field-key-preset"><option value="custom">自定义</option><option value="url">url</option><option value="username">username</option><option value="password">password</option><option value="email">email</option><option value="phone">phone</option><option value="recovery_code">recovery_code</option></select></label><label id="field-key-custom-wrap">自定义 Key<input id="field-key" placeholder="未设置 key"></label><label>名称<input id="field-label" required></label><label>内容<textarea id="field-value" rows="5" placeholder="未设置值"></textarea></label><label class="check-label"><input id="field-secret" type="checkbox">默认隐藏</label><p id="field-error" class="dialog-error" role="alert" hidden></p><div class="form-actions"><button id="field-delete" type="button" class="danger">删除字段</button><button id="field-cancel" type="button">取消</button><button id="field-save" type="submit" class="primary">保存字段</button></div></form></dialog>
+    <dialog id="settings-dialog"><form id="settings-form"><h2>Settings</h2><label>工作模式<select id="setting-mode"><option value="manual">Manual</option><option value="managed">Managed</option></select></label><div id="managed-settings"><label>VeraCrypt 程序路径<span class="settings-file-row"><input id="setting-exe" autocomplete="off"><button id="setting-exe-pick" type="button">浏览</button></span></label><label>加密容器路径<span class="settings-file-row"><input id="setting-container" autocomplete="off"><button id="setting-container-pick" type="button">浏览</button></span></label><label>挂载盘符<select id="setting-letter"></select></label><label>卷内密码库目录（相对路径）<input id="setting-directory" placeholder="mypassword" autocomplete="off"></label><p class="settings-note">建议使用单独容器。Managed 模式锁定时会卸载整个容器，其中其他文件也会暂时无法访问。</p></div><p id="settings-error" class="dialog-error" role="alert" hidden></p><div class="form-actions"><button id="settings-cancel" type="button">取消</button><button id="settings-save" type="submit" class="primary">保存</button></div></form></dialog>
+    <dialog id="lock-error-dialog"><h2>卸载未完成</h2><p id="lock-error-message"></p><div class="form-actions"><button id="lock-return" type="button">返回</button><button id="lock-close-anyway" type="button">仍然关闭</button><button id="retry-unmount" type="button" class="primary">Retry</button></div></dialog>
+    <dialog id="migration-dialog"><h2>迁移旧设置</h2><p>发现旧版 AppData 设置。要将其复制到本程序文件夹吗？旧文件会保留。</p><p id="migration-error" class="dialog-error" role="alert" hidden></p><div class="form-actions"><button id="migration-new" type="button">创建全新设置</button><button id="migration-copy" type="button" class="primary">复制旧设置</button></div></dialog>
+    <dialog id="startup-error-dialog"><h2>配置错误</h2><p id="startup-error-message" role="alert"></p><div class="form-actions"><button id="startup-error-close" type="button">知道了</button></div></dialog>
 </body>
 </html>
