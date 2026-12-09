@@ -12,6 +12,8 @@ assert(capability.permissions.includes("core:window:allow-close"));
 assert(capability.permissions.includes("core:window:allow-show"));
 assert.match(html, /id="home-view"[^>]*class="home-view"(?![^>]*hidden)/);
 assert.match(html, /id="vault-view"[^>]*class="shell"[^>]*hidden/);
+assert.match(html, /<body data-view="home">/);
+assert.match(html, /id="open-error-dialog"/);
 
 const ipcError = { name: "StorageError", message: "无法查询挂载状态。", code: "MOUNT_QUERY_FAILED",
     stage: "VC_MOUNT_QUERY", native_code: 5, process_exit_code: 7, retryable: true, cleanup_code: null };
@@ -43,7 +45,7 @@ const adapter = context.adapter;
         ["VC_LAUNCH", "VERACRYPT_NOT_FOUND", "找不到 VeraCrypt 程序"],
         ["VC_LAUNCH", "CONTAINER_NOT_FOUND", "找不到加密容器"],
         ["VC_LAUNCH", "USER_CANCELLED", "操作已取消"],
-        ["VC_LAUNCH", "DRIVE_OCCUPIED", "盘符已被占用"],
+        ["VC_LAUNCH", "DRIVE_OCCUPIED", "盘符已被占用，请更改挂载盘符后重试"],
         ["SETTINGS", "CONTAINER_ALREADY_MOUNTED", "该卷已挂载"],
         ["VC_MOUNT_RESULT", "MOUNT_FAILED_OR_CANCELLED", "未能解锁容器"],
         ["VC_MOUNT_QUERY", "MOUNT_QUERY_FAILED", "无法查询 VeraCrypt"],

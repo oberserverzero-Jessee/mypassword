@@ -12,7 +12,7 @@
     <script src="./storage.js" defer></script>
     <script src="./app.js" defer></script>
 </head>
-<body>
+<body data-view="home">
     <main id="home-view" class="home-view">
         <button id="settings-open" type="button" class="settings-gear" aria-label="Settings" title="Settings">
             <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10.4 2.8h3.2l.5 2a7.5 7.5 0 0 1 1.7.9l1.9-.8 2.2 2.2-.8 1.9c.4.5.7 1.1.9 1.7l2 .5v3.2l-2 .5a7.5 7.5 0 0 1-.9 1.7l.8 1.9-2.2 2.2-1.9-.8c-.5.4-1.1.7-1.7.9l-.5 2h-3.2l-.5-2a7.5 7.5 0 0 1-1.7-.9l-1.9.8-2.2-2.2.8-1.9a7.5 7.5 0 0 1-.9-1.7l-2-.5v-3.2l2-.5c.2-.6.5-1.2.9-1.7l-.8-1.9 2.2-2.2 1.9.8c.5-.4 1.1-.7 1.7-.9z"/><circle cx="12" cy="12" r="3"/></svg>
@@ -53,5 +53,6 @@
     <dialog id="lock-error-dialog"><h2>卸载未完成</h2><p id="lock-error-message"></p><div class="form-actions"><button id="lock-return" type="button">返回</button><button id="lock-close-anyway" type="button">仍然关闭</button><button id="retry-unmount" type="button" class="primary">Retry</button></div></dialog>
     <dialog id="migration-dialog"><h2>迁移旧设置</h2><p>发现旧版 AppData 设置。要将其复制到本程序文件夹吗？旧文件会保留。</p><p id="migration-error" class="dialog-error" role="alert" hidden></p><div class="form-actions"><button id="migration-new" type="button">创建全新设置</button><button id="migration-copy" type="button" class="primary">复制旧设置</button></div></dialog>
     <dialog id="startup-error-dialog"><h2>配置错误</h2><p id="startup-error-message" role="alert"></p><div class="form-actions"><button id="startup-error-close" type="button">知道了</button></div></dialog>
+    <dialog id="open-error-dialog"><h2>无法打开密码库</h2><p id="open-error-message" role="alert"></p><div class="form-actions"><button id="open-error-close" type="button">知道了</button></div></dialog>
 </body>
 </html>

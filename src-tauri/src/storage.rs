@@ -945,6 +945,7 @@ fn failed_mount_message(letter: char, expected_container: (u32, u64)) -> AppErro
 
 async fn managed_open(app: tauri::AppHandle, state: &VaultState, settings: Settings) -> Result<Option<OpenedVault>> {
     validate_settings(&settings).map_err(|error| error.staged("VC_LAUNCH", "CONFIG_INVALID"))?;
+    settings_mount_conflict(&settings)?;
     validate_managed_files(&settings)?;
     let letter = parse_mount_letter(&settings.mount_letter)?;
     let exe = fs::canonicalize(&settings.veracrypt_path).map_err(|error| AppError::io(error)

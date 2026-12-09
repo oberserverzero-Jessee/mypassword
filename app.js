@@ -683,6 +683,7 @@ function editDetails(record) {
 const desktop = Boolean(window.__TAURI__?.core?.invoke);
 let configuredSettings = null;
 let openStage = null;
+let vaultLoaded = false;
 const showHome = () => {
     if (!desktop) return;
     $("home-view").hidden = false;
@@ -690,7 +691,7 @@ const showHome = () => {
     document.body.dataset.view = "home";
 };
 const showVault = () => {
-    if (!desktop) return;
+    if (!desktop || !root || !vaultLoaded) return;
     $("home-view").hidden = true;
     $("vault-view").hidden = false;
     document.body.dataset.view = "vault";
@@ -775,10 +776,12 @@ $("settings-form").addEventListener("submit", async event => {
 if (!desktop) {
     $("home-view").hidden = true;
     $("vault-view").hidden = false;
+    document.body.dataset.view = "vault";
     $("open").textContent = "打开密码库";
     $("exit").textContent = "退出";
 } else {
     $("open").hidden = true;
+    $("open-error-close").addEventListener("click", () => $("open-error-dialog").close());
     $("startup-error-close").addEventListener("click", () => $("startup-error-dialog").close());
     void window.__TAURI__.event.listen("mypassword-open-stage", event => {
         if (typeof event.payload === "string") openStage = event.payload;
@@ -840,12 +843,16 @@ async function openVault() {
     if (busy || editing || ["Locking", "UnmountPending", "UnmountFailed"].includes(lifecycleState)) return;
     if (root) { setStatus("请先锁定当前密码库。"); return; }
     busy = true;
+    if (desktop) $("home-open").disabled = true;
     openStage = desktop && configuredSettings?.mode === "managed" ? "VC_LAUNCH" : "VAULT_ROOT_AUTH";
     lifecycleState = desktop && configuredSettings?.mode === "managed" ? "Mounting" : "Verifying";
     setStatus(lifecycleState === "Mounting" ? "正在挂载密码库…" : "正在验证密码库…");
     try {
         const chosen = await VaultStorage.open();
-        if (!chosen) { lifecycleState = "Locked"; setStatus("操作已取消。"); return; }
+        if (!chosen) {
+            if (desktop && configuredSettings?.mode === "managed") throw TauriVaultStorage.stageError(new Error("打开操作没有返回授权结果。"), "VAULT_ROOT_AUTH", "OPEN_EMPTY");
+            lifecycleState = "Locked"; setStatus("操作已取消。"); return;
+        }
         lifecycleState = "Verifying";
         root = chosen;
         expandedCards.clear();
@@ -856,12 +863,14 @@ async function openVault() {
         try { await refresh(); }
         catch (error) { throw desktop ? TauriVaultStorage.stageError(error, "VAULT_SCAN", "SCAN_FAILED") : error; }
         openStage = "VAULT_LOAD_COMPLETE";
+        vaultLoaded = true;
         showPath(chosen.displayPath);
         showVault();
         setEnabled(true);
         lifecycleState = "Unlocked";
     } catch (error) {
         if (desktop && !error.stage) error = TauriVaultStorage.stageError(error, openStage || "VAULT_ROOT_AUTH", "OPEN_FAILED");
+        vaultLoaded = false;
         if (root) {
             const failed = root;
             root = null;
@@ -882,12 +891,20 @@ async function openVault() {
                 return;
             }
             lifecycleState = desktop && configuredSettings?.mode === "managed" ? "MountFailed" : "Locked";
-            if (error.name !== "AbortError") desktop ? window.alert(TauriVaultStorage.describeError(error)) : errorStatus(error);
+            if (error.name !== "AbortError") {
+                if (desktop) {
+                    $("open-error-message").textContent = TauriVaultStorage.describeError(error);
+                    $("open-error-dialog").showModal();
+                } else errorStatus(error);
+            }
         } catch {
             lifecycleState = "MountFailed";
-            window.alert("无法核实应用的卸载状态。请在 VeraCrypt 检查挂载列表；应用不会猜测卷的归属或自动卸载。");
+            if (desktop) {
+                $("open-error-message").textContent = "无法核实应用的卸载状态。请在 VeraCrypt 检查挂载列表；应用不会猜测卷的归属或自动卸载。";
+                $("open-error-dialog").showModal();
+            }
         }
-    } finally { busy = false; }
+    } finally { busy = false; if (desktop) $("home-open").disabled = false; }
 }
 $("open").addEventListener("click", () => void openVault());
 $("home-open").addEventListener("click", () => void openVault());
@@ -1036,6 +1053,7 @@ async function lockVault() {
         }
     }
     root = null;
+    vaultLoaded = false;
     clearPath();
     records = [];
     expandedCards.clear();
