@@ -713,12 +713,22 @@ const showPath = path => {
 function showUnmountFailure(error) {
     lifecycleState = "UnmountFailed";
     showBlank();
+    $("pending-unmount").hidden = true;
+    $("home-open").disabled = true;
+    $("settings-open").disabled = true;
     const message = TauriVaultStorage.describeError(error);
     const advice = /身份|核实|挂载结果|容器/.test(message)
         ? "请在 VeraCrypt 核实该盘符，必要时手动卸载，然后重试。"
         : "请检查占用该卷的其他程序，然后重试。";
     $("lock-error-message").textContent = `${message} ${advice}`;
     if (!$("lock-error-dialog").open) $("lock-error-dialog").showModal();
+}
+function showPendingHome() {
+    showHome();
+    $("pending-unmount-message").textContent = $("lock-error-message").textContent;
+    $("pending-unmount").hidden = false;
+    $("home-open").disabled = true;
+    $("settings-open").disabled = true;
 }
 $("lock-error-dialog").addEventListener("cancel", event => event.preventDefault());
 function updateSettingsForm() { $("managed-settings").hidden = $("setting-mode").value !== "managed"; }
@@ -728,7 +738,7 @@ for (let code = 68; code <= 90; code++) {
     $("setting-letter").add(new Option(`${letter}:`, letter));
 }
 function openSettings() {
-    if (busy || root || lifecycleState === "Locking") return;
+    if (busy || root || ["Locking", "UnmountPending", "UnmountFailed"].includes(lifecycleState)) return;
     const value = configuredSettings || {};
     $("setting-mode").value = value.mode || "manual";
     $("setting-exe").value = value.veracrypt_path || "";
@@ -754,6 +764,11 @@ for (const [button, input, pick] of [
 }
 $("settings-form").addEventListener("submit", async event => {
     event.preventDefault();
+    if (["UnmountPending", "UnmountFailed"].includes(lifecycleState)) {
+        $("settings-error").textContent = "请先完成加密卷卸载。";
+        $("settings-error").hidden = false;
+        return;
+    }
     const settings = {
         schema_version: 1,
         mode: $("setting-mode").value,
@@ -904,7 +919,7 @@ async function openVault() {
                 $("open-error-dialog").showModal();
             }
         }
-    } finally { busy = false; if (desktop) $("home-open").disabled = false; }
+    } finally { busy = false; if (desktop) $("home-open").disabled = ["UnmountPending", "UnmountFailed"].includes(lifecycleState); }
 }
 $("open").addEventListener("click", () => void openVault());
 $("home-open").addEventListener("click", () => void openVault());
@@ -1111,18 +1126,30 @@ async function exitAfterLock() {
         window.alert(`密码库已锁定，但窗口未能关闭：${error.message || "未知错误"}`);
     }
 }
-$("retry-unmount").addEventListener("click", async () => {
+async function retryUnmount() {
     if (lifecycleState !== "UnmountFailed") return;
     $("retry-unmount").disabled = true;
+    $("pending-retry").disabled = true;
+    lifecycleState = "UnmountPending";
     try {
         await TauriVaultStorage.retryUnmount();
+        lifecycleState = "Locked";
         $("lock-error-dialog").close();
+        $("pending-unmount").hidden = true;
+        $("home-open").disabled = false;
+        $("settings-open").disabled = false;
         try { await window.__TAURI__.window.getCurrentWindow().close(); }
         catch (error) { showHome(); window.alert(`加密卷已卸载，但窗口未能关闭：${error.message || "未知错误"}`); }
     } catch (error) { showUnmountFailure(error); }
-    finally { $("retry-unmount").disabled = false; }
+    finally { $("retry-unmount").disabled = false; $("pending-retry").disabled = false; }
+}
+$("retry-unmount").addEventListener("click", () => void retryUnmount());
+$("pending-retry").addEventListener("click", () => void retryUnmount());
+$("pending-options").addEventListener("click", () => $("lock-error-dialog").showModal());
+$("lock-return").addEventListener("click", () => {
+    $("lock-error-dialog").close();
+    showPendingHome();
 });
-$("lock-return").addEventListener("click", () => $("lock-error-dialog").close());
 $("lock-close-anyway").addEventListener("click", async () => {
     $("lock-close-anyway").disabled = true;
     try {

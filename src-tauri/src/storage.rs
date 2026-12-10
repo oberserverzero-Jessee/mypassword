@@ -902,11 +902,15 @@ fn owned_is_current(owned: &OwnedMount) -> Result<bool> {
     Ok(true)
 }
 
-fn unmount_owned(owned: &OwnedMount) -> Result<()> {
-    if !owned_is_current(owned)? { return Ok(()); }
-    let result = crate::veracrypt::unmount(&owned.exe, owned.letter);
+fn unmount_owned_with<C, U>(owned: &OwnedMount, mut is_current: C, unmount: U) -> Result<()>
+where
+    C: FnMut(&OwnedMount) -> Result<bool>,
+    U: FnOnce(&OwnedMount) -> std::result::Result<(), crate::veracrypt::OperationError>,
+{
+    if !is_current(owned)? { return Ok(()); }
+    let result = unmount(owned);
     for _ in 0..40 {
-        if !owned_is_current(owned)? { return Ok(()); }
+        if !is_current(owned)? { return Ok(()); }
         if result.is_err() { break; }
         std::thread::sleep(std::time::Duration::from_millis(250));
     }
@@ -920,6 +924,11 @@ fn unmount_owned(owned: &OwnedMount) -> Result<()> {
         });
     }
     Err(AppError::diagnostic("VC_UNMOUNT", "UNMOUNT_FAILED", "VeraCrypt 未确认卸载，请检查占用该卷的程序后重试。", true))
+}
+
+fn unmount_owned(owned: &OwnedMount) -> Result<()> {
+    unmount_owned_with(owned, owned_is_current, |owned|
+        crate::veracrypt::unmount(&owned.exe, owned.letter))
 }
 
 fn classify_failed_mount(observed: io::Result<Option<crate::mounts::MountedVolume>>, expected_container: (u32, u64)) -> AppError {
@@ -1087,8 +1096,14 @@ pub fn vault_pending_status(state: State<'_, VaultState>) -> Result<&'static str
 #[tauri::command]
 pub async fn vault_retry_unmount(state: State<'_, VaultState>) -> Result<()> {
     let mut pending = state.2.lock().map_err(|_| AppError::conflict("卸载状态不可用。"))?;
+    retry_pending_with(&mut pending, unmount_owned)
+}
+
+fn retry_pending_with<F>(pending: &mut Option<PendingUnmount>, unmount: F) -> Result<()>
+where F: FnOnce(&OwnedMount) -> Result<()>,
+{
     match pending.as_ref().ok_or_else(|| AppError::invalid("没有待核实的挂载卷。"))? {
-        PendingUnmount::Verified(owned) => unmount_owned(owned)?,
+        PendingUnmount::Verified(owned) => unmount(owned)?,
     }
     *pending = None;
     Ok(())
@@ -1775,5 +1790,42 @@ mod tests {
         for result in [matching, different, unreadable] {
             assert!(result.message.contains("不会自动卸载"));
         }
+    }
+
+    #[test]
+    fn retry_after_successful_unmount_and_failed_query_never_unmounts_again() {
+        use std::{cell::Cell, collections::VecDeque};
+        let owned = OwnedMount {
+            exe: PathBuf::from(r"C:\fictional\VeraCrypt.exe"), letter: 'T',
+            mount_id: [1; 32], mount_instance: 7, container_id: (1, 2),
+        };
+        let unmount_calls = Cell::new(0);
+        let mut checks = VecDeque::from([
+            Ok(true),
+            Err(AppError::io(io::Error::from_raw_os_error(5))
+                .staged("VC_UNMOUNT", "MOUNT_QUERY_FAILED")),
+        ]);
+        let first = unmount_owned_with(&owned,
+            |_| checks.pop_front().expect("unexpected identity query"),
+            |_| { unmount_calls.set(unmount_calls.get() + 1); Ok(()) });
+        assert_eq!(first.unwrap_err().code, "MOUNT_QUERY_FAILED");
+        assert_eq!(unmount_calls.get(), 1);
+
+        let mut pending = Some(PendingUnmount::Verified(owned.clone()));
+        let retry = retry_pending_with(&mut pending, |owned| unmount_owned_with(owned,
+            |_| Ok(false),
+            |_| { unmount_calls.set(unmount_calls.get() + 1); Ok(()) }));
+        assert!(retry.is_ok());
+        assert!(pending.is_none());
+        assert_eq!(unmount_calls.get(), 1);
+
+        let mut changed_mount = Some(PendingUnmount::Verified(owned));
+        let retry = retry_pending_with(&mut changed_mount, |owned| unmount_owned_with(owned,
+            |_| Err(AppError::diagnostic("VC_UNMOUNT", "MOUNT_IDENTITY_MISMATCH",
+                "挂载盘符身份已改变；不会卸载其他卷。", false)),
+            |_| { unmount_calls.set(unmount_calls.get() + 1); Ok(()) }));
+        assert_eq!(retry.unwrap_err().code, "MOUNT_IDENTITY_MISMATCH");
+        assert!(changed_mount.is_some());
+        assert_eq!(unmount_calls.get(), 1);
     }
 }

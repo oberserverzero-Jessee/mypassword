@@ -21,6 +21,11 @@
             <h1>Mypassword.</h1>
             <button id="home-open" type="button" class="home-open"><svg viewBox="0 0 24 24" width="23" height="23" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0"/></svg><span>Open my password vault</span></button>
             <p class="home-translation">打开我的密码库</p>
+            <div id="pending-unmount" class="pending-unmount" hidden>
+                <p id="pending-unmount-message" role="status"></p>
+                <button id="pending-retry" type="button">Retry</button>
+                <button id="pending-options" type="button">查看卸载选项</button>
+            </div>
         </div>
     </main>
     <main id="vault-view" class="shell" hidden>

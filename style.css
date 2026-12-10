@@ -15,6 +15,9 @@ body[data-view="home"] { background: #fff; color: #171a20; }
 .home-center h1 { font-size: clamp(38px, 5vw, 48px); letter-spacing: -.05em; margin-bottom: 62px; }
 .home-open { display: inline-flex; align-items: center; justify-content: center; gap: 11px; width: min(100%, 338px); min-height: 58px; border: 0; border-radius: 16px; background: #f0f2f7; color: #171a20; font-weight: 600; }
 .home-open:hover { background: #e6e9f0; border: 0; }
+.pending-unmount { margin-top: 20px; color: #8b2e2e; }
+.pending-unmount[hidden] { display: none; }
+.pending-unmount button { margin: 4px; }
 .home-translation { margin: 12px 0 0; color: #747b86; font-size: 14px; }
 .settings-gear { position: absolute; top: 20px; right: 22px; display: grid; place-items: center; width: 46px; height: 46px; min-height: 46px; padding: 0; border: 0; border-radius: 15px; background: #f5f6f9; color: #232832; }
 .settings-gear:hover { border: 0; background: #e9ecf2; }
