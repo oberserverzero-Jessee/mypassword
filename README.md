@@ -1,61 +1,398 @@
-# Mypassword
+# Mypassword.
 
-Windows x64 Portable 用户请先阅读 [中文用户手册](USER_GUIDE.zh-CN.md)。发行 ZIP 仅包含 Mypassword. 程序和文档；VeraCrypt Portable 需从[官方网站](https://veracrypt.io/en/Downloads.html)自行下载，WebView2 Runtime 由 Windows 提供或另行安装。VeraCrypt 便携模式可能需要管理员权限。
+**Your passwords. Your archives. Yours alone.**
 
-项目所有者有权授权的原创部分采用 [MIT License](LICENSE)，版权持有人为 oberserverzero-Jessee。Rust 依赖、Simple Icons 和其他第三方素材各自适用原许可证及声明，详见 [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt)；MIT 不覆盖 VeraCrypt 或第三方组件。
+你的密码，你的档案，你自己保管。
 
-本仓库同时保留桌面版和早期 Web 版。Portable 发行版运行 `mypassword.exe`，使用方式见中文用户手册。源代码目录中的 Web 版可双击 `launch.cmd` 挂载 VeraCrypt 并打开 Chrome；双击 `lock.cmd` 关闭专用浏览器并卸载卷。网页打开后，手动选择挂载卷中的**密码库根目录**。Chrome 的目录权限需要用户点击授权，页面无法根据 `V:\...` 路径自行取得权限。
+![Version](https://img.shields.io/badge/version-0.1.0-black)
+![Platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey)
+![License](https://img.shields.io/badge/license-MIT-blue)
+![Storage](https://img.shields.io/badge/storage-local--first-green)
 
-## Tauri 桌面版存储
+---
 
-桌面版与 Web 版共用卡片界面和 `data.js` 数据格式，通过不同 Storage Adapter 访问文件。Manual 模式由用户自行挂载、选择卷内密码库目录，Lock 不卸载用户的卷；Managed 模式由应用请求 VeraCrypt 挂载并在核验身份后授权访问，Lock 仅卸载本次应用负责挂载的卷。保存的配置路径本身不构成文件访问授权。
+## About / 项目简介
 
-桌面版配置固定在实际运行的 `mypassword.exe` 所在目录下的 `config/config.json`。首次运行自动创建未配置状态并要求选择 Manual 或 Managed；发现旧 AppData 配置时先询问是否复制，拒绝则创建全新配置，旧文件始终保留。移动或复制整个程序文件夹后，两份程序各用自己的配置；Managed 的 VeraCrypt 程序和容器若位于 EXE 所在文件夹内，会自动保存相对路径并随文件夹移动；外部文件保留绝对路径，换电脑后可能需重新选择。配置目录不可写时会报错，不回退 AppData。开发版也使用其自身 EXE 旁的配置。
+Mypassword. 是一款以本地存储、个人控制和便携使用为核心的密码及个人数字档案管理工具。
 
-桌面版检查所选盘符是否指向 VeraCrypt 设备、目录是否仍存在，以及根目录中的 `.mypassword-root.json` 标识。旧密码库首次选择时会询问是否在该加密目录中创建标识；取消则不授权也不写入。标识只含格式版本和随机 ID，不含密码、记录正文或容器路径。每次文件操作前都会重新核对挂载设备和标识，若卷卸载或目录被替换则停止操作。
+不同于主要面向网页自动填充的传统密码管理器，Mypassword. 更侧重于个人数字信息的整理、归档与长期保存。
 
-桌面版文件读写仅限所选根目录内的 Markdown、`layout.json`、`.Trash` 与 `Exports`。写入先落到同目录临时文件，再替换或创建目标，随后重读验证。CSV 导入例外地允许从任意位置选择**一个** CSV：Rust 原生文件对话框一次性读取其内容，不向网页暴露任意路径读取接口；导入生成的 Markdown 仍只能写入已授权根目录。CSV 解析继续使用 `data.js`。
+它可以用于管理网站账号、密码、软件许可证、恢复代码、重要链接，以及其他个人数字资产。
 
-纯 Web 版继续使用 Chrome 的目录和 CSV 文件选择器。桌面版首次构建可在项目根目录运行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/build-frontend.ps1`，再运行 `cargo tauri dev --target x86_64-pc-windows-msvc --no-watch`。隔离测试使用 `node tests/storage-model.test.js` 和在 `src-tauri` 下运行 `cargo test --target x86_64-pc-windows-msvc`；测试仅创建临时虚构记录。
+Mypassword. 使用 Markdown 作为数据存储格式，并通过 VeraCrypt 提供底层加密保护。
 
-## 目录与记录
+无需注册，无需云端账号，日常使用无需联网。
+
+你的数据由你自己保存，也由你自己控制。
+
+## Features / 功能特性
+
+- 本地优先，不依赖云端服务器。
+- 基于 Markdown 的开放数据格式。
+- 卡片式密码及数字档案管理。
+- 自定义字段、分类、搜索及拖动排序。
+- 敏感字段隐藏与复制。
+- 本地品牌图标匹配。
+- CSV 导入和导出。
+- 支持 Google 密码管理器 CSV 导入。
+- VeraCrypt Manual 与 Managed 两种使用模式。
+- Managed 模式下的自动挂载与卸载。
+- 文件夹级 Portable 配置与相对路径支持。
+- 原子文件写入、外部修改检测及删除备份。
+- 挂载身份核验与文件访问边界保护。
+
+## Download / 下载
+
+请前往本仓库的 [Releases](../../releases) 页面下载 Windows x64 Portable 发行包。
+
+当前版本：**v0.1.0 — Public Preview**
+
+首次使用请阅读：
+
+**[中文用户操作手册](USER_GUIDE.zh-CN.md)**
+
+Mypassword. 本身无需安装。
+
+VeraCrypt 不包含在发行 ZIP 内，请从其官方网站单独获取。
+
+- VeraCrypt：https://veracrypt.io/en/Downloads.html
+- Microsoft Edge WebView2：https://developer.microsoft.com/microsoft-edge/webview2/
+
+### 系统要求
+
+- Windows 11 x64
+- Microsoft Edge WebView2 Runtime
+- VeraCrypt
+- 使用 VeraCrypt Portable 时所需的管理员权限
+
+## Portable / 便携设计
+
+Mypassword. 的程序配置保存在实际运行的 EXE 所在目录中。
+
+推荐将程序、VeraCrypt Portable 和个人加密容器放在同一个文件夹内。
+
+完成首次配置后的目录结构示例：
 
 ```text
-V:\mypasswod\
-  digital-assets\
-    steam.md
-  Attachments\
-    Steam\
-      recovery.txt
-  Exports\
+Mypassword.Portable/
+├── mypassword.exe
+├── Vault.hc
+├── VeraCrypt/
+├── config/
+│   └── config.json
+├── USER_GUIDE.zh-CN.md
+├── README.md
+├── LICENSE
+└── THIRD_PARTY_NOTICES.txt
 ```
 
-每条记录一个 `.md`，分类取自所在目录。`id` 应全库唯一且稳定，建议文件名为 `<id>.md`。附件单独存储，正文中保留相对路径；当前界面显示引用路径，不打开或修改附件。
+其中：
 
-文件使用 `schema_version: 1` 的 YAML Frontmatter：`id`、`title`、`category`、`updated` 和 `fields`。每个字段包含独立 `id`、可重复或留空的 `key`、`label`、`value`、布尔型 `secret`。旧文件没有字段 ID 时会先以位置生成临时稳定 ID，下一次保存写入 MD。字段数量与顺序不固定；保存时保留未知的顶层元数据和字段附加行。正文 Markdown 保留备注与附件列表。程序支持普通标量、单引号和 JSON 风格双引号；已知字段的 `|` 多行标量暂不支持，遇到不支持的文件会跳过，避免误写。
+- `Vault.hc` 是由用户独立创建的加密容器。
+- `VeraCrypt/` 是用户自行下载并解压的官方便携版。
+- `config/` 由程序运行时创建。
 
-双击字段左侧名称或右侧内容可单独编辑；键盘聚焦后按 F2（普通内容也可按 Enter）可编辑。左侧窄握柄可拖动字段排序。字段编辑支持 url、username、password、email、phone、recovery_code 预设，也可输入自定义 key；预设会填入默认名称，新建 password/recovery_code 默认隐藏。双击卡片标题可编辑名称、分类目录、图标和备注正文；分类下拉列出已有目录，也可新建。分类修改会在新目录写入并验证 MD 后移除原文件。保存前会检查磁盘文件是否仍与加载时相同，写入流关闭后还会重新读取验证；失败时编辑窗口保持打开并显示错误。
+位于程序文件夹内部的 VeraCrypt 程序路径和容器路径会自动保存为相对路径；外部文件继续使用绝对路径。
 
-搜索实时过滤标题、分类、备注、字段 key/名称及非敏感字段值，默认不搜索 `secret: true` 的值。清空搜索恢复原有排序与展开状态。
+在关闭程序并确认加密卷已经卸载后，可以将整个文件夹复制到其他磁盘、U 盘或另一台兼容的 Windows 电脑上。
 
-卡片默认显示前三个字段；居中的箭头标出隐藏字段数，点击后展开全部字段并让卡片随内容增长，再次点击收起。密码字段在展开后仍保持遮罩。`url` 字段中的有效 `http/https` 地址悬停时显示蓝色下划线，单击会在同一独立 Chrome 隐身实例的新标签页打开。
+若目标电脑的挂载盘符已被占用，需要重新选择空闲盘符。
 
-每个字段旁保留复制及敏感字段显示/隐藏图标。复制会将该字段的原始值放入系统剪贴板，包括敏感字段；用完请注意清理剪贴板。
+便携设计不意味着完全没有外部运行依赖或系统运行痕迹。
 
-卡片左上角的 44px 图标从本地 `assets/simple-icons/icons/` 与本地生成的 `brand-data.js` 读取。依次匹配手动指定、网址域名、Android 包名、标题；匹配后用品牌 hex 色值生成低饱和背景，并以白色显示原始 SVG 图形。只有无法匹配时才显示标题首字母，底色由记录 ID 确定。可在详情编辑中的“本地图标”填写 `steam` 这样的 Simple Icons slug，或填写 `custom/foo.svg` 并把 `foo.svg` 放在项目的 `assets/custom-icons/`。自定义图标文件不应含凭据。
+## Usage / 使用方式
 
-卡片右上角的浅色三角是排序手柄。清除搜索和分类筛选后，按住约 0.18 秒拖动，再松手保存顺序。顺序只写入所选加密密码库根目录的 `layout.json`，格式为 `{"schema_version":1,"order":["记录ID",...]}`；不会为卡片排序改写记录 MD，也不会写入 LocalStorage。若 `layout.json` 无效或在本次操作期间被外部改动，排序写入会停止。
+### Managed Mode
 
-字段编辑弹窗可删除字段；双击标题打开的卡片编辑弹窗可删除整张卡片。删除前会把原 MD 备份到所选加密根目录的 `.Trash`。删除卡片不会删除附件。`.Trash` 不参与记录扫描；需要恢复时可手动取回其中的 MD。
+推荐用于独立密码库的日常管理。
 
-卡片区最下方的 `＋` 会创建一条“新记录”，包含值为空的 url、username、password 三个可编辑字段；password 默认隐藏。若选中了分类筛选器，新记录放入该分类；否则放入 `uncategorized`。创建后打开卡片编辑框。
+1. 首次配置 VeraCrypt 程序、加密容器、挂载盘符及卷内密码库目录。
+2. 点击 `Open my password vault`。
+3. 在 VeraCrypt 原生窗口输入主密码。
+4. 使用密码库。
+5. 点击 `Lock`。
 
-## CSV
+正常情况下，Mypassword. 会协助挂载加密卷，并在使用结束后卸载由本次应用会话负责挂载的卷。
 
-CSV 每个字段占一行，同一记录的元数据重复。列为：`id,title,category,updated,field_key,field_label,field_value,field_secret,field_order,body,field_id`；导入旧 CSV 时 `field_id` 可省略。`body` 是完整的 Markdown 正文。导入时已有记录 ID 或同名文件会跳过，不会覆盖。导出文件写入所选密码库根目录的 `Exports`，其中的敏感字段是明文，仅因卷已挂载而受 VeraCrypt 保护。
+### Manual Mode
 
-导入按钮也识别 Google 密码管理器导出的 `name,url,username,password,note` CSV（其中 `url,username,password` 必需）。每行生成 `imported-google/<id>.md`：网址和用户名为普通字段，密码为敏感字段，`note` 放入正文备注。重复的相同网址、用户名及密码组合会跳过。Google 导出的源 CSV 通常在未加密目录，导入后请自行安全删除。
+适合希望自行管理 VeraCrypt 加密卷的用户。
 
-导出对可能被电子表格当成公式的单元格添加前导制表符；本应用重新导入时会还原。若用 Excel 等程序编辑再保存，公式防护和往返还原未必保持可靠。
+1. 在 VeraCrypt 中手动挂载加密容器。
+2. 打开 Mypassword.。
+3. 选择加密卷中的密码库目录。
+4. 使用密码库。
+5. 点击 `Lock` 退出程序。
+6. 在 VeraCrypt 中自行卸载加密卷。
 
-**只选择加密卷中的密码库根目录。**浏览器目录选择器不会向页面暴露真实绝对路径，程序无法自行证明所选目录属于 `V:`。真实凭据不得放在项目源码、未加密的 CSV 或构建产物中。旧的 `test.md` 示例格式不会自动迁移。
+Manual 模式下，Mypassword. 不会卸载由用户自行挂载的卷。
+
+更多操作说明请参阅 [中文用户手册](USER_GUIDE.zh-CN.md)。
+
+## Data Format / 数据格式
+
+Mypassword. 使用 Markdown 文件保存记录，每条记录对应一个独立的 `.md` 文件。
+
+典型目录结构：
+
+```text
+P:\Passwords\
+├── accounts\
+│   └── example.md
+├── digital-assets\
+├── Attachments\
+├── Exports\
+├── .Trash\
+└── layout.json
+```
+
+上述路径和盘符均为示例。
+
+记录使用 YAML Frontmatter 保存结构化信息，Markdown 正文保存备注及附件引用。
+
+示例：
+
+```markdown
+---
+schema_version: 1
+id: example-record-001
+title: Example
+category: accounts
+updated: "2026-01-01"
+fields:
+  - id: field-001
+    key: username
+    label: 用户名
+    value: user@example.com
+    secret: false
+  - id: field-002
+    key: password
+    label: 密码
+    value: ""
+    secret: true
+---
+
+## Notes
+
+Example record.
+```
+
+字段数量及顺序不固定，支持自定义 key、名称、内容及敏感属性。
+
+每条记录的 ID 应保持唯一且稳定。
+
+卡片排列顺序单独保存在 `layout.json` 中，不会因排序而改写记录正文。
+
+附件可以独立保存在加密卷内部。目前程序仅显示附件引用，不直接打开或修改附件。
+
+这种数据格式使用户可以在不依赖 Mypassword. 的情况下访问、整理及迁移自己的记录。
+
+## Security Model / 安全模型
+
+Mypassword. 本身不重新实现密码学算法，而是依赖 VeraCrypt 提供加密容器保护。
+
+程序不会保存 VeraCrypt 主密码。
+
+桌面版通过 Rust 后端执行受限文件访问，主要安全措施包括：
+
+- 每次打开密码库时建立新的目录访问授权。
+- 验证 VeraCrypt 挂载设备及容器身份。
+- 使用密码库根目录标识辅助核验目录身份。
+- 防止旧会话接管重新挂载的卷。
+- 限制文件操作范围，防止路径越界。
+- 拒绝不符合安全要求的符号链接、Junction 和硬链接。
+- 写入时使用同目录临时文件、原子替换及重读验证。
+- 检测文件在编辑期间是否被外部程序修改。
+- 删除记录前进行卷内备份。
+- Managed 模式仅卸载符合本次会话归属条件的卷。
+- 异常退出后不恢复旧会话授权。
+
+密码库根目录的内部标识仅用于辅助目录身份验证，不包含密码或记录正文，也不单独构成加密证明。
+
+CSV 导出文件可能包含明文敏感信息，应妥善保管。
+
+敏感字段的隐藏显示功能用于降低屏幕信息暴露风险，并不提供独立的字段级加密。
+
+### Security Limitations
+
+- 加密卷处于挂载状态时，具有相应权限的其他程序仍可能访问其中的数据。
+- Mypassword. 无法保护数据免受已控制操作系统的恶意软件读取。
+- 剪贴板、操作系统和运行时组件可能保留使用痕迹。
+- 程序退出不一定意味着 VeraCrypt 加密卷已经成功卸载。
+- Portable 不等于完全无痕运行。
+- 本项目尚未接受独立的专业安全审计。
+
+请始终保留独立备份，并在使用结束后确认加密卷已经卸载。
+
+## Architecture / 技术架构
+
+Mypassword. 保留桌面版及早期 Web 版，两者共用前端界面与数据模型。
+
+```text
+Mypassword.
+    │
+    ├── HTML / CSS / JavaScript
+    │       └── Shared data model
+    │
+    └── Storage Adapter
+            ├── Web
+            │    └── File System Access API
+            │
+            └── Tauri
+                 └── Rust backend
+                      ├── Native file operations
+                      ├── Vault authorization
+                      └── VeraCrypt lifecycle
+```
+
+主要技术：
+
+- Tauri 2
+- Rust
+- Vanilla JavaScript
+- HTML / CSS
+- Markdown / YAML
+- VeraCrypt
+- Simple Icons
+- Microsoft Edge WebView2
+
+桌面版不需要单独启动本地 Web 服务即可运行正式发行构建。
+
+早期 Web 版通过浏览器文件系统接口访问用户明确选择的目录，其权限模型与桌面版不同。
+
+## Development / 开发与构建
+
+### 开发环境
+
+- Rust stable
+- Windows MSVC x64 工具链
+- Tauri CLI 2
+- Microsoft Edge WebView2 Runtime
+- Node.js（用于 JavaScript 测试）
+
+### 前端构建
+
+在项目根目录运行：
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/build-frontend.ps1
+```
+
+前端资源通过白名单构建进入 `dist/`，再由 Tauri 纳入桌面程序。
+
+### 开发模式
+
+```powershell
+cargo tauri dev --target x86_64-pc-windows-msvc --no-watch
+```
+
+Tauri Dev 运行环境与独立发行 EXE 存在差异。
+
+涉及 VeraCrypt 生命周期、连续启动和退出的正式验收，应使用独立构建的 EXE，而不是仅依赖 Dev 模式。
+
+### Release 构建
+
+```powershell
+cargo tauri build --no-bundle --target x86_64-pc-windows-msvc
+```
+
+项目提供白名单式 Portable 打包脚本：
+
+```text
+scripts/package-portable.ps1
+```
+
+发行包不应包含个人配置、真实加密容器、密码记录、测试密码或诊断日志。
+
+### 测试
+
+Rust 测试：
+
+```powershell
+cd src-tauri
+cargo test --target x86_64-pc-windows-msvc
+```
+
+前端数据模型测试：
+
+```powershell
+node tests/storage-model.test.js
+```
+
+其他专项测试位于 `tests/` 目录。
+
+测试应使用完全虚构的数据及独立测试容器，不应直接操作真实密码库。
+
+## Roadmap / 开发计划
+
+### v0.1.0
+
+- [x] 本地 Markdown 密码档案管理。
+- [x] Tauri Windows 桌面版。
+- [x] Manual / Managed 模式。
+- [x] VeraCrypt 挂载生命周期管理。
+- [x] Portable 配置及相对路径支持。
+- [x] 文件操作与主要安全边界测试。
+- [x] Windows x64 Portable 发行构建。
+- [x] 中文用户操作手册。
+- [ ] 扩大跨电脑兼容性测试。
+
+### v0.2.0（Planned）
+
+- [ ] 首次创建密码库向导。
+- [ ] 自动选择空闲挂载盘符。
+- [ ] 简化首次配置流程。
+- [ ] 研究更完整的便携发行方案。
+
+开发计划可能根据实际测试结果和用户反馈进行调整。
+
+## Feedback / 问题反馈
+
+欢迎通过 GitHub Issues 提交问题和建议。
+
+报告问题时，建议提供：
+
+- Mypassword. 版本。
+- Windows 系统版本。
+- Manual 或 Managed 模式。
+- VeraCrypt 版本。
+- 错误信息及复现步骤。
+
+请勿在公开 Issue 中上传真实密码、主密码、加密容器、个人配置或包含敏感信息的截图。
+
+涉及安全漏洞时，请优先考虑非公开报告方式，避免在漏洞处理前公开可被利用的细节。
+
+## License / 许可证
+
+Copyright (c) 2026 oberserverzero-Jessee
+
+本项目所有者有权授权的原创部分采用 [MIT License](LICENSE)。
+
+第三方组件及素材继续适用其各自的许可证、版权声明及其他适用的权利限制。
+
+详见：
+
+- [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt)
+- [licenses/](licenses/)
+
+Simple Icons 图标来自 [Simple Icons](https://github.com/simple-icons/simple-icons)。上游项目的 CC0 声明不代表每个品牌图标均采用 CC0；原始许可证、完整免责声明、图标元数据及逐图标许可清单随发行包保留。品牌图标仅用于识别用户记录对应的网站、应用程序和服务，不代表任何官方关联、认可或背书。Mypassword. 的 MIT License 不覆盖或替代第三方素材的适用许可。
+
+如相关权利人希望补充署名、修正声明或移除素材，请通过本仓库的 [GitHub Issues](../../issues) 提出，说明涉及的图标及请求。
+
+VeraCrypt 和 Microsoft Edge WebView2 为独立的外部组件，不适用本项目的 MIT 许可证。
+
+## Disclaimer / 免责声明
+
+Mypassword. 是一个处于早期开发阶段的个人开源项目。
+
+软件按现状提供，不提供任何形式的安全性、可靠性或适用性保证。
+
+用户应自行管理加密容器、主密码及数据备份。
+
+在确认软件符合自身使用需求之前，请勿将唯一一份重要数据迁入密码库。
+
+---
+
+**Mypassword.**
+
+Your passwords. Your archives. Yours alone.

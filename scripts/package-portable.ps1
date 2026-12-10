@@ -1,6 +1,5 @@
 param(
-    [Parameter(Mandatory = $true)]
-    [string]$OutputRoot
+    [string]$OutputRoot = 'D:\projects\mypassword-releases\v0.1.0'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -22,6 +21,9 @@ $source = [ordered]@{
     'licenses/RUST_DEPENDENCY_LICENSES.txt' = (Join-Path $project 'licenses\RUST_DEPENDENCY_LICENSES.txt')
     'licenses/SIMPLE_ICONS_LICENSE.md' = (Join-Path $project 'licenses\SIMPLE_ICONS_LICENSE.md')
     'licenses/SIMPLE_ICONS_DISCLAIMER.md' = (Join-Path $project 'licenses\SIMPLE_ICONS_DISCLAIMER.md')
+    'licenses/SIMPLE_ICONS_METADATA.json' = (Join-Path $project 'licenses\SIMPLE_ICONS_METADATA.json')
+    'licenses/SIMPLE_ICONS_INVENTORY.tsv' = (Join-Path $project 'licenses\SIMPLE_ICONS_INVENTORY.tsv')
+    'licenses/SIMPLE_ICONS_REVIEW.md' = (Join-Path $project 'licenses\SIMPLE_ICONS_REVIEW.md')
 }
 foreach ($item in $source.GetEnumerator()) {
     if (-not (Test-Path -LiteralPath $item.Value -PathType Leaf)) { throw "缺少发行白名单文件：$($item.Key)" }
@@ -31,6 +33,11 @@ New-Item -ItemType Directory -Path $portable | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $portable 'licenses') | Out-Null
 foreach ($item in $source.GetEnumerator()) {
     Copy-Item -LiteralPath $item.Value -Destination (Join-Path $portable $item.Key) -ErrorAction Stop
+    if ($item.Key -eq 'mypassword.exe') {
+        $sourceHash = (Get-FileHash -LiteralPath $releaseExe -Algorithm SHA256).Hash
+        $copiedHash = (Get-FileHash -LiteralPath (Join-Path $portable 'mypassword.exe') -Algorithm SHA256).Hash
+        if ($sourceHash -ne $copiedHash) { throw 'Release EXE copy hash mismatch.' }
+    }
 }
 $lines = foreach ($item in $source.GetEnumerator()) {
     $hash = (Get-FileHash -LiteralPath (Join-Path $portable $item.Key) -Algorithm SHA256).Hash.ToLowerInvariant()
