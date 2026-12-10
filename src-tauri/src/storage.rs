@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf, Prefix};
-use std::sync::{Mutex, atomic::{AtomicBool, Ordering}};
+use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
 use tauri::{Emitter, Manager, State};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 use uuid::Uuid;
@@ -82,10 +82,11 @@ struct VaultSession {
     mount_instance: u32,
     token: String,
     owned: Option<OwnedMount>,
+    _driver_pin: Option<Arc<crate::mounts::DriverPin>>,
 }
 
 #[derive(Clone)]
-struct OwnedMount { exe: PathBuf, letter: char, mount_id: [u16; 32], mount_instance: u32, container_id: (u32, u64) }
+struct OwnedMount { exe: PathBuf, letter: char, mount_id: [u16; 32], mount_instance: u32, container_id: (u32, u64), _driver_pin: Option<Arc<crate::mounts::DriverPin>> }
 
 enum PendingUnmount { Verified(OwnedMount) }
 
@@ -508,6 +509,7 @@ fn validate_marker(root: &Path, expected_id: &str) -> Result<()> {
 }
 
 fn validate_root(session: &VaultSession) -> Result<()> {
+    if session._driver_pin.is_none() { return Err(AppError::invalid("VeraCrypt 驱动会话已失效。")); }
     if !plain_metadata(&session.root)?.is_dir() {
         return Err(AppError::invalid("密码库根目录已不可用。"));
     }
@@ -844,6 +846,10 @@ fn authorize_root(app: tauri::AppHandle, state: &VaultState, selected: PathBuf, 
         return Err(AppError::invalid("请选择已有的密码库目录。"));
     }
     let root = fs::canonicalize(&selected).map_err(AppError::io)?;
+    let driver_pin = match &owned {
+        Some(mount) => mount._driver_pin.clone().ok_or_else(|| AppError::invalid("VeraCrypt 驱动会话已失效。"))?,
+        None => Arc::new(crate::mounts::pin_driver().map_err(AppError::io)?),
+    };
     let (letter, mount) = verified_mount(&root)?;
     if let Some(owned_mount) = &owned {
         if letter != owned_mount.letter || mount.id != owned_mount.mount_id || mount.instance_id != owned_mount.mount_instance {
@@ -878,6 +884,7 @@ fn authorize_root(app: tauri::AppHandle, state: &VaultState, selected: PathBuf, 
         mount_instance: mount.instance_id,
         token: Uuid::new_v4().to_string(),
         owned,
+        _driver_pin: Some(driver_pin),
     };
     validate_root(&session)?;
     let token = session.token.clone();
@@ -984,6 +991,8 @@ async fn managed_open(app: tauri::AppHandle, state: &VaultState, settings: Setti
         }
         return Err(error);
     }
+    let driver_pin = Arc::new(crate::mounts::pin_driver().map_err(|error|
+        AppError::io(error).staged("VC_MOUNT_QUERY", "MOUNT_QUERY_FAILED"))?);
     emit_stage(&app, "VC_MOUNT_RESULT");
     emit_stage(&app, "VC_MOUNT_QUERY");
     let mut mount = None;
@@ -1021,7 +1030,8 @@ async fn managed_open(app: tauri::AppHandle, state: &VaultState, settings: Setti
     if mapped_id != container_id {
         return Err(AppError::diagnostic("VC_IDENTITY_VERIFY", "MOUNT_IDENTITY_MISMATCH", "目标盘符挂载的不是已配置容器；不会操作该卷。", false));
     }
-    let owned = OwnedMount { exe, letter, mount_id: mount.id, mount_instance: mount.instance_id, container_id };
+    let owned = OwnedMount { exe, letter, mount_id: mount.id, mount_instance: mount.instance_id, container_id,
+        _driver_pin: Some(driver_pin) };
     let selected = drive.join(&settings.vault_directory);
     let outcome = (|| {
         emit_stage(&app, "VAULT_DIRECTORY_CHECK");
@@ -1425,6 +1435,7 @@ mod tests {
                 mount_instance: 0,
                 token: Uuid::new_v4().to_string(),
                 owned: None,
+                _driver_pin: None,
             }
         }
     }
@@ -1648,6 +1659,7 @@ mod tests {
         *state.2.lock().unwrap() = Some(PendingUnmount::Verified(OwnedMount {
             exe: PathBuf::from(r"C:\fictional\VeraCrypt.exe"), letter: 'T',
             mount_id: [1; 32], mount_instance: 7, container_id: (1, 2),
+            _driver_pin: None,
         }));
         assert!(session_active(&state));
         *state.2.lock().unwrap() = None;
@@ -1798,6 +1810,7 @@ mod tests {
         let owned = OwnedMount {
             exe: PathBuf::from(r"C:\fictional\VeraCrypt.exe"), letter: 'T',
             mount_id: [1; 32], mount_instance: 7, container_id: (1, 2),
+            _driver_pin: None,
         };
         let unmount_calls = Cell::new(0);
         let mut checks = VecDeque::from([

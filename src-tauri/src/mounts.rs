@@ -30,6 +30,15 @@ extern "system" {
 
 struct Handle(isize);
 impl Drop for Handle { fn drop(&mut self) { unsafe { CloseHandle(self.0); } } }
+// Keep the driver loaded while a vault session or its pending unmount exists.
+// VeraCrypt's mount instance counter resets when the last volume unloads the driver.
+pub struct DriverPin { _handle: Handle }
+pub fn pin_driver() -> io::Result<DriverPin> {
+    let name = wide(std::ffi::OsStr::new(r"\\.\VeraCrypt"));
+    let raw = unsafe { CreateFileW(name.as_ptr(), 0, 3, std::ptr::null(), 3, 0, 0) };
+    if raw == -1 { return Err(io::Error::last_os_error()); }
+    Ok(DriverPin { _handle: Handle(raw) })
+}
 fn wide(path: &std::ffi::OsStr) -> Vec<u16> { path.encode_wide().chain(Some(0)).collect() }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
