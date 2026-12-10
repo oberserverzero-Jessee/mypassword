@@ -32,3 +32,9 @@
 /.vs/
 /.vscode/
 /src-tauri/gen/
+
+# Release documentation and third-party attribution.
+!/USER_GUIDE.zh-CN.md
+!/THIRD_PARTY_NOTICES.txt
+!/licenses/
+!/licenses/**

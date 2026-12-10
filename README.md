@@ -1,12 +1,16 @@
 # Mypassword
 
-本地密码库界面。双击 `launch.cmd` 挂载 VeraCrypt 并打开 Chrome；双击 `lock.cmd` 关闭专用浏览器并卸载卷。网页打开后，手动选择挂载卷中的**密码库根目录**。Chrome 的目录权限需要用户点击授权，页面无法根据 `V:\...` 路径自行取得权限。
+Windows x64 Portable 用户请先阅读 [中文用户手册](USER_GUIDE.zh-CN.md)。发行 ZIP 仅包含 Mypassword. 程序和文档；VeraCrypt Portable 需从[官方网站](https://veracrypt.io/en/Downloads.html)自行下载，WebView2 Runtime 由 Windows 提供或另行安装。VeraCrypt 便携模式可能需要管理员权限。
+
+项目所有者有权授权的原创部分采用 [MIT License](LICENSE)，版权持有人为 oberserverzero-Jessee。Rust 依赖、Simple Icons 和其他第三方素材各自适用原许可证及声明，详见 [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt)；MIT 不覆盖 VeraCrypt 或第三方组件。
+
+本仓库同时保留桌面版和早期 Web 版。Portable 发行版运行 `mypassword.exe`，使用方式见中文用户手册。源代码目录中的 Web 版可双击 `launch.cmd` 挂载 VeraCrypt 并打开 Chrome；双击 `lock.cmd` 关闭专用浏览器并卸载卷。网页打开后，手动选择挂载卷中的**密码库根目录**。Chrome 的目录权限需要用户点击授权，页面无法根据 `V:\...` 路径自行取得权限。
 
 ## Tauri 桌面版存储
 
 桌面版与 Web 版共用卡片界面和 `data.js` 数据格式，通过不同 Storage Adapter 访问文件。Manual 模式由用户自行挂载、选择卷内密码库目录，Lock 不卸载用户的卷；Managed 模式由应用请求 VeraCrypt 挂载并在核验身份后授权访问，Lock 仅卸载本次应用负责挂载的卷。保存的配置路径本身不构成文件访问授权。
 
-桌面版配置固定在实际运行的 `mypassword.exe` 所在目录下的 `config/config.json`。首次运行自动创建未配置状态并要求选择 Manual 或 Managed；发现旧 AppData 配置时先询问是否复制，拒绝则创建全新配置，旧文件始终保留。移动或复制整个程序文件夹后，两份程序各用自己的配置；Managed 的 VeraCrypt 程序和容器仍是绝对路径，换电脑或盘符后需在 Settings 更新。配置目录不可写时会报错，不回退 AppData。开发版也使用其自身 EXE 旁的配置。
+桌面版配置固定在实际运行的 `mypassword.exe` 所在目录下的 `config/config.json`。首次运行自动创建未配置状态并要求选择 Manual 或 Managed；发现旧 AppData 配置时先询问是否复制，拒绝则创建全新配置，旧文件始终保留。移动或复制整个程序文件夹后，两份程序各用自己的配置；Managed 的 VeraCrypt 程序和容器若位于 EXE 所在文件夹内，会自动保存相对路径并随文件夹移动；外部文件保留绝对路径，换电脑后可能需重新选择。配置目录不可写时会报错，不回退 AppData。开发版也使用其自身 EXE 旁的配置。
 
 桌面版检查所选盘符是否指向 VeraCrypt 设备、目录是否仍存在，以及根目录中的 `.mypassword-root.json` 标识。旧密码库首次选择时会询问是否在该加密目录中创建标识；取消则不授权也不写入。标识只含格式版本和随机 ID，不含密码、记录正文或容器路径。每次文件操作前都会重新核对挂载设备和标识，若卷卸载或目录被替换则停止操作。
 

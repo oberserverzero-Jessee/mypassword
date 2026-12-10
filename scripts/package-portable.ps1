@@ -1,0 +1,42 @@
+param(
+    [Parameter(Mandatory = $true)]
+    [string]$OutputRoot
+)
+
+$ErrorActionPreference = 'Stop'
+$project = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
+$destination = [IO.Path]::GetFullPath($OutputRoot)
+$portable = Join-Path $destination 'Mypassword.Portable'
+$zip = Join-Path $destination 'Mypassword-v0.1.0-portable-win-x64.zip'
+if ((Test-Path -LiteralPath $portable) -or (Test-Path -LiteralPath $zip)) {
+    throw '发行目录或 ZIP 已存在；不会覆盖任何现有文件。'
+}
+
+$releaseExe = Join-Path $project 'src-tauri\target\x86_64-pc-windows-msvc\release\mypassword.exe'
+$source = [ordered]@{
+    'mypassword.exe' = $releaseExe
+    'README.md' = (Join-Path $project 'README.md')
+    'USER_GUIDE.zh-CN.md' = (Join-Path $project 'USER_GUIDE.zh-CN.md')
+    'LICENSE' = (Join-Path $project 'LICENSE')
+    'THIRD_PARTY_NOTICES.txt' = (Join-Path $project 'THIRD_PARTY_NOTICES.txt')
+    'licenses/RUST_DEPENDENCY_LICENSES.txt' = (Join-Path $project 'licenses\RUST_DEPENDENCY_LICENSES.txt')
+    'licenses/SIMPLE_ICONS_LICENSE.md' = (Join-Path $project 'licenses\SIMPLE_ICONS_LICENSE.md')
+    'licenses/SIMPLE_ICONS_DISCLAIMER.md' = (Join-Path $project 'licenses\SIMPLE_ICONS_DISCLAIMER.md')
+}
+foreach ($item in $source.GetEnumerator()) {
+    if (-not (Test-Path -LiteralPath $item.Value -PathType Leaf)) { throw "缺少发行白名单文件：$($item.Key)" }
+}
+if (-not (Test-Path -LiteralPath $destination)) { New-Item -ItemType Directory -Path $destination | Out-Null }
+New-Item -ItemType Directory -Path $portable | Out-Null
+New-Item -ItemType Directory -Path (Join-Path $portable 'licenses') | Out-Null
+foreach ($item in $source.GetEnumerator()) {
+    Copy-Item -LiteralPath $item.Value -Destination (Join-Path $portable $item.Key) -ErrorAction Stop
+}
+$lines = foreach ($item in $source.GetEnumerator()) {
+    $hash = (Get-FileHash -LiteralPath (Join-Path $portable $item.Key) -Algorithm SHA256).Hash.ToLowerInvariant()
+    "$hash  $($item.Key)"
+}
+[IO.File]::WriteAllText((Join-Path $portable 'SHA256SUMS.txt'), ($lines -join "`n") + "`n", [Text.UTF8Encoding]::new($false))
+Compress-Archive -LiteralPath $portable -DestinationPath $zip -CompressionLevel Optimal -ErrorAction Stop
+Write-Output "PORTABLE=$portable"
+Write-Output "ZIP=$zip"

@@ -125,6 +125,74 @@ fn settings_path() -> Result<PathBuf> {
     Ok(path)
 }
 
+fn executable_root() -> Result<PathBuf> {
+    let exe = std::env::current_exe().map_err(|_| AppError::invalid("无法定位程序所在目录。"))?;
+    let exe = fs::canonicalize(exe).map_err(AppError::io)?;
+    Ok(exe.parent().ok_or_else(|| AppError::invalid("程序所在目录无效。"))?.to_path_buf())
+}
+
+fn validate_config_path(value: &str) -> Result<()> {
+    let path = Path::new(value);
+    if value.is_empty() || value.trim() != value || value.contains('\0') {
+        return Err(AppError::invalid("程序或容器路径无效。"));
+    }
+    if path.is_absolute() { return Ok(()); }
+    if value.split(|ch| ch == '/' || ch == '\\').any(|part| part.is_empty() || part == "." || part == "..") {
+        return Err(AppError::invalid("相对路径不得越界或包含歧义段。"));
+    }
+    if !path.components().all(|part| match part {
+        Component::Normal(name) => {
+            let text = name.to_string_lossy();
+            !text.contains(':') && !text.ends_with(' ') && !text.ends_with('.') && !text.is_empty()
+        },
+        _ => false,
+    }) { return Err(AppError::invalid("相对路径不得越界或包含盘符。")); }
+    Ok(())
+}
+
+fn resolve_config_path_at(root: &Path, value: &str) -> Result<PathBuf> {
+    validate_config_path(value)?;
+    let path = Path::new(value);
+    if path.is_absolute() { return Ok(path.to_path_buf()); }
+    let root = fs::canonicalize(root).map_err(AppError::io)?;
+    let mut resolved = root.clone();
+    for part in path.components() {
+        resolved.push(part);
+        plain_metadata(&resolved)?;
+    }
+    let canonical = fs::canonicalize(&resolved).map_err(AppError::io)?;
+    if !canonical.starts_with(&root) { return Err(AppError::invalid("相对路径超出程序目录。")); }
+    Ok(canonical)
+}
+
+fn resolve_config_path(value: &str) -> Result<PathBuf> {
+    resolve_config_path_at(&executable_root()?, value)
+}
+
+fn portable_config_path_at(root: &Path, value: &str) -> Result<String> {
+    validate_config_path(value)?;
+    let input = Path::new(value);
+    if !input.is_absolute() {
+        resolve_config_path_at(root, value)?;
+        return Ok(value.replace('\\', "/"));
+    }
+    let root = fs::canonicalize(root).map_err(AppError::io)?;
+    let canonical = fs::canonicalize(input).map_err(AppError::io)?;
+    let display_root = root.to_string_lossy();
+    let display_input = input.to_string_lossy();
+    let lexical_root = Path::new(display_root.trim_start_matches(r"\\?\"));
+    let lexical_input = Path::new(display_input.trim_start_matches(r"\\?\"));
+    if let Ok(relative) = lexical_input.strip_prefix(lexical_root) {
+        resolve_config_path_at(&root, &relative.to_string_lossy())?;
+    }
+    if let Ok(relative) = canonical.strip_prefix(&root) {
+        let relative = relative.to_string_lossy();
+        resolve_config_path_at(&root, &relative)?;
+        return Ok(relative.replace('\\', "/"));
+    }
+    Ok(value.to_string())
+}
+
 fn legacy_settings_path(app: &tauri::AppHandle) -> Result<PathBuf> {
     Ok(app.path().app_config_dir().map_err(|_| AppError::invalid("无法定位旧配置目录。"))?.join("config.json"))
 }
@@ -160,13 +228,10 @@ fn validate_settings(value: &Settings) -> Result<()> {
     }
     if value.mode == "managed" {
         parse_mount_letter(&value.mount_letter)?;
-        let exe = Path::new(&value.veracrypt_path);
-        let container = Path::new(&value.container_path);
-        if !exe.is_absolute() || !is_veracrypt_program(exe) {
+        validate_config_path(&value.veracrypt_path)?;
+        validate_config_path(&value.container_path)?;
+        if !is_veracrypt_program(Path::new(&value.veracrypt_path)) {
             return Err(AppError::invalid("请选择有效的 VeraCrypt 程序。"));
-        }
-        if !container.is_absolute() {
-            return Err(AppError::invalid("请选择已有的加密容器文件。"));
         }
         let relative = Path::new(&value.vault_directory);
         if relative.is_absolute() || value.vault_directory.trim().is_empty()
@@ -179,10 +244,12 @@ fn validate_settings(value: &Settings) -> Result<()> {
 
 fn validate_managed_files(value: &Settings) -> Result<()> {
     if value.mode == "managed" {
-        let exe = plain_metadata(Path::new(&value.veracrypt_path))
+        let exe_path = resolve_config_path(&value.veracrypt_path)?;
+        let container_path = resolve_config_path(&value.container_path)?;
+        let exe = plain_metadata(&exe_path)
             .map_err(|error| error.missing_at("VC_LAUNCH", "VERACRYPT_NOT_FOUND", "找不到 VeraCrypt 程序。"))?;
         if !exe.is_file() { return Err(AppError::diagnostic("VC_LAUNCH", "VERACRYPT_NOT_FOUND", "找不到 VeraCrypt 程序。", true)); }
-        let container = plain_metadata(Path::new(&value.container_path))
+        let container = plain_metadata(&container_path)
             .map_err(|error| error.missing_at("VC_LAUNCH", "CONTAINER_NOT_FOUND", "找不到加密容器。"))?;
         if !container.is_file() { return Err(AppError::diagnostic("VC_LAUNCH", "CONTAINER_NOT_FOUND", "找不到加密容器。", true)); }
     }
@@ -192,7 +259,9 @@ fn validate_managed_files(value: &Settings) -> Result<()> {
 fn settings_mount_conflict(value: &Settings) -> Result<()> {
     if value.mode != "managed" { return Ok(()); }
     let target = parse_mount_letter(&value.mount_letter)?;
-    let expected = value.container_path.trim_start_matches(r"\\?\");
+    let resolved = resolve_config_path(&value.container_path)?;
+    let expected = resolved.to_string_lossy();
+    let expected = expected.trim_start_matches(r"\\?\");
     for letter in 'D'..='Z' {
         let mounted = crate::mounts::mounted(letter).map_err(|error| AppError::io(error)
             .staged("SETTINGS", "MOUNT_QUERY_FAILED"))?;
@@ -273,7 +342,7 @@ fn initialize_settings_at(path: &Path, legacy: Option<&Path>) -> Result<Settings
 }
 
 #[tauri::command]
-pub fn settings_save(state: State<'_, VaultState>, settings: Settings) -> Result<()> {
+pub fn settings_save(state: State<'_, VaultState>, mut settings: Settings) -> Result<()> {
     if state.1.swap(true, Ordering::SeqCst) {
         return Err(AppError::conflict("另一项授权或设置操作正在进行。"));
     }
@@ -282,6 +351,11 @@ pub fn settings_save(state: State<'_, VaultState>, settings: Settings) -> Result
     let pending = state.2.lock().map_err(|_| AppError::conflict("卸载状态不可用。"))?.is_some();
     if active || pending { return Err(AppError::conflict("请先锁定密码库并完成卸载。")); }
     validate_settings(&settings)?;
+    if settings.mode == "managed" {
+        let root = executable_root()?;
+        settings.veracrypt_path = portable_config_path_at(&root, &settings.veracrypt_path)?;
+        settings.container_path = portable_config_path_at(&root, &settings.container_path)?;
+    }
     settings_mount_conflict(&settings)?;
     validate_managed_files(&settings)?;
     let path = settings_path()?;
@@ -964,9 +1038,9 @@ async fn managed_open(app: tauri::AppHandle, state: &VaultState, settings: Setti
     settings_mount_conflict(&settings)?;
     validate_managed_files(&settings)?;
     let letter = parse_mount_letter(&settings.mount_letter)?;
-    let exe = fs::canonicalize(&settings.veracrypt_path).map_err(|error| AppError::io(error)
+    let exe = fs::canonicalize(resolve_config_path(&settings.veracrypt_path)?).map_err(|error| AppError::io(error)
         .missing_at("VC_LAUNCH", "VERACRYPT_NOT_FOUND", "找不到 VeraCrypt 程序。"))?;
-    let container = fs::canonicalize(&settings.container_path).map_err(|error| AppError::io(error)
+    let container = fs::canonicalize(resolve_config_path(&settings.container_path)?).map_err(|error| AppError::io(error)
         .missing_at("VC_LAUNCH", "CONTAINER_NOT_FOUND", "找不到加密容器。"))?;
     let drive = PathBuf::from(format!("{letter}:\\"));
     if drive.exists() || volume_device(&drive).is_ok() {
@@ -1840,5 +1914,59 @@ mod tests {
         assert_eq!(retry.unwrap_err().code, "MOUNT_IDENTITY_MISMATCH");
         assert!(changed_mount.is_some());
         assert_eq!(unmount_calls.get(), 1);
+    }
+
+    #[test]
+    fn portable_managed_paths_move_with_executable_and_reject_ambiguous_inputs() {
+        if let Some(root) = std::env::var_os("MYPASSWORD_PORTABLE_PATH_CHILD") {
+            let root = PathBuf::from(root);
+            assert_eq!(resolve_config_path_at(&root, "测试 Vault.hc").unwrap(),
+                fs::canonicalize(root.join("测试 Vault.hc")).unwrap());
+            return;
+        }
+        let base = std::env::temp_dir().join(format!("mypassword-路径 测试-{}", Uuid::new_v4()));
+        let first = base.join("first copy");
+        let second = base.join("second copy");
+        let external = base.join("external.hc");
+        fs::create_dir_all(first.join("VeraCrypt")).unwrap();
+        fs::create_dir_all(second.join("VeraCrypt")).unwrap();
+        for root in [&first, &second] {
+            fs::write(root.join("VeraCrypt/VeraCrypt-x64.exe"), b"fictional").unwrap();
+            fs::write(root.join("测试 Vault.hc"), b"fictional").unwrap();
+        }
+        fs::write(&external, b"fictional").unwrap();
+        let internal = fs::canonicalize(first.join("VeraCrypt/VeraCrypt-x64.exe")).unwrap();
+        let stored = portable_config_path_at(&first, internal.to_str().unwrap()).unwrap();
+        assert_eq!(stored, "VeraCrypt/VeraCrypt-x64.exe");
+        let ordinary_windows_path = internal.to_string_lossy().trim_start_matches(r"\\?\").to_string();
+        assert_eq!(portable_config_path_at(&first, &ordinary_windows_path).unwrap(), stored);
+        assert_eq!(resolve_config_path_at(&second, &stored).unwrap(),
+            fs::canonicalize(second.join("VeraCrypt/VeraCrypt-x64.exe")).unwrap());
+        let vault = fs::canonicalize(first.join("测试 Vault.hc")).unwrap();
+        let vault_stored = portable_config_path_at(&first, vault.to_str().unwrap()).unwrap();
+        assert_eq!(vault_stored, "测试 Vault.hc");
+        assert_eq!(resolve_config_path_at(&second, &vault_stored).unwrap(),
+            fs::canonicalize(second.join("测试 Vault.hc")).unwrap());
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("--exact").arg("storage::tests::portable_managed_paths_move_with_executable_and_reject_ambiguous_inputs")
+            .current_dir(&base).env("MYPASSWORD_PORTABLE_PATH_CHILD", &second).status().unwrap();
+        assert!(child.success());
+        let outside = fs::canonicalize(&external).unwrap();
+        assert_eq!(portable_config_path_at(&first, outside.to_str().unwrap()).unwrap(), outside.to_str().unwrap());
+        assert_eq!(resolve_config_path_at(&second, outside.to_str().unwrap()).unwrap(), outside);
+        for invalid in [r"..\external.hc", r"C:external.hc", r"\external.hc", "VeraCrypt//VeraCrypt-x64.exe",
+            "VeraCrypt/./VeraCrypt-x64.exe", "VeraCrypt/../external.hc", "VeraCrypt:other"] {
+            assert!(resolve_config_path_at(&first, invalid).is_err(), "accepted {invalid}");
+        }
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn portable_config_reparse_fixture_cannot_escape() {
+        let Some(root) = std::env::var_os("MYPASSWORD_CONFIG_REPARSE_FIXTURE") else { return; };
+        let root = PathBuf::from(root);
+        assert!(resolve_config_path_at(&root, "junction/sentinel.md").is_err());
+        let absolute = root.join("junction/sentinel.md");
+        assert!(portable_config_path_at(&root, absolute.to_str().unwrap()).is_err());
     }
 }
