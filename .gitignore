@@ -1,40 +1,23 @@
-# Vault and runtime data must never enter source control.
-/Vault.hc
-/config.json
-/config/
-/**/config.json
-/**/*.jsonl
-/**/*.hc
-/VeraCrypt/
-/.mypassword-session.json
-/.mypassword-chrome/
-/.Trash/
-/Attachments/
-/Exports/
-/**/*.csv
-/**/*.log
-/logs/
-/data/
-/records/
-/layout.json
-/**/*.md
-!/README.md
-!/assets/simple-icons/LICENSE.md
-!/assets/simple-icons/DISCLAIMER.md
-!/assets/custom-icons/README.md
-/**/*.txt
-
-# Build outputs and local tooling.
+# Local builds and test workspaces
 /dist/
-/target/
 /src-tauri/target/
+/src-tauri/gen/
+/e2e/
+/releases/
 /node_modules/
 /.vs/
 /.vscode/
-/src-tauri/gen/
 
-# Release documentation and third-party attribution.
-!/USER_GUIDE.zh-CN.md
-!/THIRD_PARTY_NOTICES.txt
-!/licenses/
-!/licenses/**
+# Private runtime state and encrypted/user data
+/config/
+/**/config.json
+/VeraCrypt/
+/**/*.hc
+/**/*.csv
+/**/*.jsonl
+/**/*.log
+/**/layout.json
+/**/.Trash/
+/**/Attachments/
+/**/Exports/
+/**/test-password.txt

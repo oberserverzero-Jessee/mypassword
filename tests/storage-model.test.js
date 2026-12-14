@@ -5,7 +5,7 @@ const path = require("node:path");
 const vm = require("node:vm");
 const { spawnSync } = require("node:child_process");
 const { webcrypto } = require("node:crypto");
-const VaultData = require("../data.js");
+const VaultData = require("../web/data.js");
 
 globalThis.crypto = webcrypto;
 const base = fs.mkdtempSync(path.join(os.tmpdir(), "mypassword-phase2-web-"));
@@ -58,7 +58,7 @@ globalThis.window = {
     showDirectoryPicker: async () => new FakeDirectory(base),
     showOpenFilePicker: async () => [new FakeFile(path.join(external, "google.csv"))]
 };
-vm.runInThisContext(fs.readFileSync(path.join(__dirname, "..", "storage-web.js"), "utf8") + "\nglobalThis.WebAdapterUnderTest = WebVaultStorage;");
+vm.runInThisContext(fs.readFileSync(path.join(__dirname, "..", "web", "storage-web.js"), "utf8") + "\nglobalThis.WebAdapterUnderTest = WebVaultStorage;");
 
 async function run() {
     const fields = [
@@ -148,7 +148,7 @@ async function run() {
         assert.equal(parsed.fields.length, 5);
         assert.equal(parsed.meta.unknown_meta, 'preserved');
         assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root, 'layout.json'), 'utf8')).order, ['fictional']);
-    `, base, path.join(__dirname, "..", "data.js")], { encoding: "utf8" });
+    `, base, path.join(__dirname, "..", "web", "data.js")], { encoding: "utf8" });
     assert.equal(separateProcess.status, 0, separateProcess.stderr);
     console.log("Web adapter and data model: synthetic lifecycle passed");
 }

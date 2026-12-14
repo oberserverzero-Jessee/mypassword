@@ -226,7 +226,7 @@ CSV 导出文件可能包含明文敏感信息，应妥善保管。
 
 ## Architecture / 技术架构
 
-Mypassword. 保留桌面版及早期 Web 版，两者共用前端界面与数据模型。
+Mypassword. 以 Tauri 桌面版作为正式使用版本，同时保留轻量、离线、无安装的 HTML 备用版；两者共用前端界面、数据模型和图标资源。
 
 ```text
 Mypassword.
@@ -258,7 +258,13 @@ Mypassword.
 
 桌面版不需要单独启动本地 Web 服务即可运行正式发行构建。
 
-早期 Web 版通过浏览器文件系统接口访问用户明确选择的目录，其权限模型与桌面版不同。
+Web 备用版通过浏览器 File System Access API 访问用户手动授权的目录，其权限模型与桌面版不同。
+
+## Web 备用版 / Offline HTML
+
+Web 版仅作为轻量备用入口。先由用户自行使用 VeraCrypt 挂载加密卷，再在支持 File System Access API 的浏览器中通过 `file://` 直接打开 `web/index.html`。点击打开密码库按钮，手动选择并授权卷内的密码库目录。页面与桌面版共用前端源码、Markdown 数据模型及本地图标；HTML 页面本身无需安装、联网、本地服务器或单独构建。
+
+Web 版不启动、管理或卸载 VeraCrypt，也不创建独立 Chrome 用户数据目录。关闭网页或使用页面 Lock 后，用户仍须自行确认文件写入完成、关闭占用该卷的文件，并在 VeraCrypt 中卸载加密卷。浏览器的目录授权与桌面版的 Rust 会话授权不同；卷处于挂载状态时，其他有权限的程序仍可能访问其中的数据。
 
 ## Development / 开发与构建
 
@@ -278,7 +284,7 @@ Mypassword.
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/build-frontend.ps1
 ```
 
-前端资源通过白名单构建进入 `dist/`，再由 Tauri 纳入桌面程序。
+前端唯一源码位于 `web/`，公共图标资源位于 `assets/`。前端资源通过白名单构建进入 `dist/`，再由 Tauri 纳入桌面程序。Web 备用版可直接打开 `web/index.html`，无需额外构建或本地服务器。
 
 ### 开发模式
 
@@ -302,7 +308,7 @@ cargo tauri build --no-bundle --target x86_64-pc-windows-msvc
 scripts/package-portable.ps1
 ```
 
-发行包不应包含个人配置、真实加密容器、密码记录、测试密码或诊断日志。
+发行包不应包含个人配置、真实加密容器、密码记录、测试密码或诊断日志。打包脚本默认输出到项目内的 `releases/v<版本号>/`；验证构建时可指定独立的 `-OutputRoot`。
 
 ### 测试
 

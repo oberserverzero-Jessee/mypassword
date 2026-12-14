@@ -46,6 +46,7 @@ const BRAND_PACKAGES = {
     "com.microsoft.office.outlook": "microsoftoutlook", "com.whatsapp": "whatsapp"
 };
 
+const ASSET_ROOT = document.documentElement.dataset.assetRoot || "./assets";
 function knownBrand(slug) { return Object.hasOwn(BRAND_DATA, slug) ? slug : null; }
 function normalizedBrand(text) { return String(text || "").toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]/g, ""); }
 const BRAND_TITLES = new Map(Object.entries(BRAND_DATA).map(([slug, data]) => [normalizedBrand(data.title), slug]));
@@ -53,10 +54,10 @@ const BRAND_TITLES = new Map(Object.entries(BRAND_DATA).map(([slug, data]) => [n
 function resolveBrand(record) {
     const p = record.parsed;
     const manual = String(p.meta.icon || "").trim();
-    if (/^custom\/[a-zA-Z0-9_-]+\.svg$/.test(manual)) return { path: `./assets/custom-icons/${manual.slice(7)}`, hex: null };
+    if (/^custom\/[a-zA-Z0-9_-]+\.svg$/.test(manual)) return { path: `${ASSET_ROOT}/custom-icons/${manual.slice(7)}`, hex: null };
     if (manual) {
         const slug = knownBrand(manual.toLowerCase());
-        return slug ? { path: `./assets/simple-icons/icons/${slug}.svg`, hex: BRAND_DATA[slug].hex } : null;
+        return slug ? { path: `${ASSET_ROOT}/simple-icons/icons/${slug}.svg`, hex: BRAND_DATA[slug].hex } : null;
     }
     const url = p.fields.find(item => item.key.toLowerCase() === "url")?.value;
     let host = "";
@@ -76,7 +77,7 @@ function resolveBrand(record) {
         const title = normalizedBrand(p.meta.title);
         slug = BRAND_TITLES.get(title) || knownBrand(title);
     }
-    return knownBrand(slug) ? { path: `./assets/simple-icons/icons/${slug}.svg`, hex: BRAND_DATA[slug].hex } : null;
+    return knownBrand(slug) ? { path: `${ASSET_ROOT}/simple-icons/icons/${slug}.svg`, hex: BRAND_DATA[slug].hex } : null;
 }
 
 function brandPath(record) {
@@ -122,7 +123,7 @@ function iconButton(icon, label) {
     button.title = label;
     button.setAttribute("aria-label", label);
     const image = document.createElement("img");
-    image.src = `./assets/ui/${icon}.svg`;
+    image.src = `${ASSET_ROOT}/ui/${icon}.svg`;
     image.alt = "";
     button.append(image);
     return button;
@@ -400,7 +401,7 @@ function fieldRow(record, field, index) {
             const shown = reveal.dataset.visible === "true";
             value.textContent = shown ? "••••••••" : field.value;
             reveal.dataset.visible = String(!shown);
-            reveal.querySelector("img").src = `./assets/ui/${shown ? "eye" : "eye-off"}.svg`;
+            reveal.querySelector("img").src = `${ASSET_ROOT}/ui/${shown ? "eye" : "eye-off"}.svg`;
             reveal.title = `${shown ? "显示" : "隐藏"}${field.label}`;
             reveal.setAttribute("aria-label", reveal.title);
         });

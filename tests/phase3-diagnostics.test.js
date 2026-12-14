@@ -6,7 +6,7 @@ const vm = require("node:vm");
 const project = path.resolve(__dirname, "..");
 const config = JSON.parse(fs.readFileSync(path.join(project, "src-tauri/tauri.conf.json"), "utf8"));
 const capability = JSON.parse(fs.readFileSync(path.join(project, "src-tauri/capabilities/default.json"), "utf8"));
-const html = fs.readFileSync(path.join(project, "index.html"), "utf8");
+const html = fs.readFileSync(path.join(project, "web/index.html"), "utf8");
 assert.equal(config.app.windows[0].visible, false);
 assert(capability.permissions.includes("core:window:allow-close"));
 assert(capability.permissions.includes("core:window:allow-show"));
@@ -17,7 +17,7 @@ assert.match(html, /id="open-error-dialog"/);
 
 const ipcError = { name: "StorageError", message: "无法查询挂载状态。", code: "MOUNT_QUERY_FAILED",
     stage: "VC_MOUNT_QUERY", native_code: 5, process_exit_code: 7, retryable: true, cleanup_code: null };
-const source = fs.readFileSync(path.join(project, "storage-tauri.js"), "utf8");
+const source = fs.readFileSync(path.join(project, "web/storage-tauri.js"), "utf8");
 const context = { window: { __TAURI__: { core: { invoke: async () => { throw ipcError; } } } } };
 vm.runInNewContext(`${source}\nglobalThis.adapter = TauriVaultStorage;`, context);
 const adapter = context.adapter;

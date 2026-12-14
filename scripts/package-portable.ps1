@@ -1,12 +1,14 @@
 param(
-    [string]$OutputRoot = 'D:\projects\mypassword-releases\v0.1.0'
+    [string]$OutputRoot
 )
 
 $ErrorActionPreference = 'Stop'
 $project = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
-$destination = [IO.Path]::GetFullPath($OutputRoot)
+$version = (Get-Content -LiteralPath (Join-Path $project 'src-tauri\tauri.conf.json') -Raw | ConvertFrom-Json).version
+if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid release version.' }
+$destination = if ($OutputRoot) { [IO.Path]::GetFullPath($OutputRoot) } else { Join-Path $project ("releases\v$version") }
 $portable = Join-Path $destination 'Mypassword.Portable'
-$zip = Join-Path $destination 'Mypassword-v0.1.0-portable-win-x64.zip'
+$zip = Join-Path $destination ("Mypassword-v$version-portable-win-x64.zip")
 if ((Test-Path -LiteralPath $portable) -or (Test-Path -LiteralPath $zip)) {
     throw '发行目录或 ZIP 已存在；不会覆盖任何现有文件。'
 }

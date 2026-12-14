@@ -124,7 +124,7 @@ const WebVaultStorage = (() => {
 
     return {
         async open() {
-            if (!window.showDirectoryPicker) throw new Error("请使用支持目录选择的 Chrome。");
+            if (!window.showDirectoryPicker) throw new Error("请使用支持 File System Access API 目录选择的浏览器。");
             const handle = await window.showDirectoryPicker({ id: "mypassword-vault", mode: "readwrite" });
             return new WebVault(handle);
         }

@@ -36,11 +36,17 @@ if (Test-Path -LiteralPath $distRoot) {
 New-Item -ItemType Directory -Path $distRoot | Out-Null
 
 foreach ($name in $frontendFiles) {
-    $source = Join-Path $projectRoot $name
+    $source = Join-Path (Join-Path $projectRoot 'web') $name
     if (-not (Test-Path -LiteralPath $source -PathType Leaf)) { throw "Missing frontend file: $name" }
     $item = Get-Item -LiteralPath $source -Force
     if ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { throw "Linked source file: $name" }
     Copy-Item -LiteralPath $source -Destination (Join-Path $distRoot $name)
+    if ($name -eq "index.html") {
+        $htmlPath = Join-Path $distRoot $name
+        $html = [IO.File]::ReadAllText($htmlPath)
+        $html = $html.Replace('data-asset-root="../assets"', 'data-asset-root="./assets"')
+        [IO.File]::WriteAllText($htmlPath, $html)
+    }
 }
 
 # Only SVGs needed by the UI are packaged. User-provided custom icons and
